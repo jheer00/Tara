@@ -1,0 +1,1232 @@
+/* Tara! — learn Tagalog. No frameworks, no build step. */
+'use strict';
+
+(function () {
+  const C = window.COURSE;
+  const AIDX = window.AUDIO_INDEX || {};
+  const STORE_KEY = 'tara-v2';
+  const DAY = 86400000;
+  const INTERVALS = [0, 1, 2, 4, 8, 16, 32]; // review spacing in days, by strength level
+  const MAX_BOX = INTERVALS.length - 1;
+
+  const PRAISE = [['Magaling!', 'Great job!'], ['Galing!', 'Nice!'], ['Tama!', 'Correct!'], ['Ayos!', 'Awesome!'], ['Husay!', 'Well done!'], ['Astig!', 'Cool!']];
+  const OOPS = [['Muntik na!', 'Almost!'], ['Okay lang!', "It's okay!"], ['Sayang!', 'Too bad!']];
+
+  // ---------- utilities ----------
+  const app = document.getElementById('app');
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const shuffle = (arr) => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const sample = (arr, n) => shuffle(arr).slice(0, n);
+  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const todayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00') - new Date(a + 'T00:00')) / DAY);
+  const norm = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[-–—]/g, ' ').replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+  const stripParens = (s) => String(s).replace(/\s*\([^)]*\)/g, '').trim();
+  const uniqById = (arr) => { const seen = new Set(); return arr.filter((x) => (seen.has(x.id) ? false : seen.add(x.id))); };
+
+  function lev(a, b) {
+    if (a === b) return 0;
+    const m = a.length, n = b.length;
+    if (!m) return n; if (!n) return m;
+    let prev = Array.from({ length: n + 1 }, (_, i) => i);
+    for (let i = 1; i <= m; i++) {
+      const cur = [i];
+      for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[n];
+  }
+
+  // ---------- course index ----------
+  const STAGES = C.stages, CHAPTERS = [], LESSONS = [], ITEMS = {}, ALL = [];
+  STAGES.forEach((sg, si) => {
+    sg.index = si;
+    sg.chapters.forEach((ch) => {
+      ch.stage = sg; ch.index = CHAPTERS.length; CHAPTERS.push(ch);
+      ch.lessons.forEach((l, li) => {
+        l.chapter = ch; l.num = li + 1; l.index = LESSONS.length; LESSONS.push(l);
+        l.items.forEach((it) => {
+          it.id = norm(it.tl).replace(/ /g, '-');
+          it.lesson = l; it.isSentence = !!it.s;
+          if (it.polite) it.pair = { casual: it.tl, polite: it.polite };
+          else if (it.casual) it.pair = { casual: it.casual, polite: it.tl };
+          if (!ITEMS[it.id]) { ITEMS[it.id] = it; ALL.push(it); }
+        });
+      });
+    });
+  });
+  const ELDERS = ['lola', 'lolo', 'tita', 'tito'];
+  const PEERS = Object.keys(C.cast).filter((k) => !C.cast[k].elder);
+
+  // ---------- saved progress ----------
+  function defaults() {
+    return {
+      v: 2, done: {}, items: {}, xp: 0, xpDays: {}, streak: 0, best: 0, lastDay: null, sessions: 0,
+      settings: { goal: 30, sound: true, autoplay: true }, installDismissed: false, audioSaved: false
+    };
+  }
+  function load() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORE_KEY));
+      if (raw && raw.v === 2) { const d = defaults(); return Object.assign(d, raw, { settings: Object.assign(d.settings, raw.settings || {}) }); }
+    } catch (e) { /* ignore corrupt data */ }
+    return defaults();
+  }
+  let S = load();
+  const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* storage blocked */ } };
+
+  const streakNow = () => (!S.lastDay ? 0 : (dayDiff(S.lastDay, todayKey()) <= 1 ? S.streak : 0));
+  const xpToday = () => S.xpDays[todayKey()] || 0;
+  const isDone = (l) => (S.done[l.id] || 0) > 0;
+  const nextLesson = () => LESSONS.find((l) => !isDone(l)) || null;
+  const learnedItems = () => ALL.filter((it) => S.items[it.id] || isDone(it.lesson));
+  const strength = (it) => (S.items[it.id] ? S.items[it.id].b : 0);
+  const isDue = (it) => { const r = S.items[it.id]; return !r || r.due <= Date.now(); };
+  const chapterDone = (ch) => ch.lessons.filter(isDone).length;
+
+  function recordActivity(xp) {
+    const t = todayKey();
+    const firstToday = S.lastDay !== t;
+    if (firstToday) {
+      const gap = S.lastDay ? dayDiff(S.lastDay, t) : 99;
+      S.streak = gap === 1 ? S.streak + 1 : 1;
+      S.lastDay = t;
+    }
+    S.best = Math.max(S.best, S.streak);
+    S.xp += xp; S.xpDays[t] = (S.xpDays[t] || 0) + xp; S.sessions++;
+    save();
+    return firstToday;
+  }
+  function updateItem(id, ok) {
+    const r = S.items[id] || { b: 0, due: 0, c: 0, w: 0 };
+    if (ok) { r.b = Math.min(r.b + 1, MAX_BOX); r.c++; } else { r.b = 0; r.w++; }
+    r.due = Date.now() + INTERVALS[r.b] * DAY - 3600000;
+    S.items[id] = r;
+  }
+
+  // ---------- audio: real Filipino voice recordings ----------
+  let actx = null, master = null, curSrc = null;
+  const bufs = new Map();
+  function ctx() {
+    if (!actx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      actx = new AC(); master = actx.createGain(); master.connect(actx.destination);
+    }
+    if (actx.state === 'suspended') actx.resume();
+    return actx;
+  }
+  let unlocked = false;
+  function unlockAudio() {
+    const c = ctx(); if (!c) return;
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* older iOS */ }
+    if (!unlocked) { // play one silent sample inside the tap so iOS allows later playback
+      const b = c.createBuffer(1, 1, 22050), src = c.createBufferSource();
+      src.buffer = b; src.connect(c.destination); src.start(0); unlocked = true;
+    }
+  }
+  const fileFor = (text, voice = 'f', slow = false) => AIDX[C.audioKey(voice, text, slow)];
+  const hasAudio = (text, voice = 'f') => !!(fileFor(text, voice) || fileFor(text, voice === 'f' ? 'm' : 'f'));
+  const itemText = (it) => it.say || it.tl;
+  function loadBuf(id) {
+    if (bufs.has(id)) return bufs.get(id);
+    const c = ctx();
+    const p = fetch(`audio/${id}.mp3`)
+      .then((r) => { if (!r.ok) throw new Error('missing audio'); return r.arrayBuffer(); })
+      .then((ab) => new Promise((res, rej) => c.decodeAudioData(ab, res, rej)));
+    bufs.set(id, p); p.catch(() => bufs.delete(id));
+    return p;
+  }
+  function stopVoice() { if (curSrc) { try { curSrc.onended = null; curSrc.stop(); } catch (e) { /* already stopped */ } curSrc = null; } }
+  function markPlaying(text, on) {
+    document.querySelectorAll('.spk, .listen-btn').forEach((b) => { if (b.dataset.text === text) b.classList.toggle('playing', on); });
+  }
+  function play(text, voice = 'f', slow = false) {
+    if (!text) return Promise.resolve();
+    const exactSlow = slow && fileFor(text, voice, true);
+    const id = exactSlow || fileFor(text, voice) || fileFor(text, voice === 'f' ? 'm' : 'f');
+    if (!id || !ctx()) return Promise.resolve();
+    markPlaying(text, true);
+    return loadBuf(id).then((buf) => new Promise((res) => {
+      stopVoice();
+      const src = actx.createBufferSource();
+      src.buffer = buf;
+      if (slow && !exactSlow) src.playbackRate.value = 0.8;
+      src.connect(master);
+      src.onended = () => { if (curSrc === src) curSrc = null; markPlaying(text, false); res(); };
+      src.start(); curSrc = src;
+    })).catch(() => { markPlaying(text, false); });
+  }
+  function prefetch(list) { if (!ctx()) return; list.forEach(([t, v]) => { const id = fileFor(t, v || 'f'); if (id) loadBuf(id).catch(() => {}); }); }
+  const autoplay = (text, voice) => { if (S.settings.autoplay) play(text, voice); };
+
+  const spk = (text, voice = 'f', cls = '') => (hasAudio(text, voice)
+    ? `<button class="spk ${cls}" data-act="play" data-text="${esc(text)}" data-voice="${voice}" aria-label="Listen">${ICON.speaker}</button>` : '');
+  const slowBtn = (text, voice = 'f') => (hasAudio(text, voice)
+    ? `<button class="spk slow" data-act="play" data-slow="1" data-text="${esc(text)}" data-voice="${voice}" aria-label="Listen slowly">🐢</button>` : '');
+
+  // ---------- sound effects (generated) ----------
+  function tone(freqs, dur = 0.12, type = 'sine', gap = 0.09, vol = 0.12) {
+    if (!S.settings.sound) return;
+    const c = ctx(); if (!c) return;
+    const t0 = c.currentTime + 0.01;
+    freqs.forEach((f, i) => {
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = type; o.frequency.value = f;
+      const st = t0 + i * gap;
+      g.gain.setValueAtTime(0.0001, st); g.gain.exponentialRampToValueAtTime(vol, st + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, st + dur);
+      o.connect(g); g.connect(c.destination); o.start(st); o.stop(st + dur + 0.03);
+    });
+  }
+  const sfx = {
+    ok: () => tone([659, 988], 0.16, 'sine', 0.08),
+    bad: () => tone([233, 196], 0.2, 'triangle', 0.13, 0.1),
+    tap: () => tone([620], 0.05, 'sine', 0, 0.04),
+    pair: () => tone([784, 1046], 0.08, 'sine', 0.05, 0.08),
+    pop: () => tone([880], 0.06, 'sine', 0, 0.05),
+    win: () => tone([523, 659, 784, 1047, 1319], 0.22, 'sine', 0.1, 0.11)
+  };
+
+  // ---------- icons & mascot ----------
+  const ICON = {
+    x: '<svg viewBox="0 0 24 24" width="24" height="24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>',
+    back: '<svg viewBox="0 0 24 24" width="26" height="26"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    check: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    play: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M8 5.5v13a1 1 0 001.5.86l10.5-6.5a1 1 0 000-1.72L9.5 4.64A1 1 0 008 5.5z" fill="currentColor"/></svg>',
+    speaker: '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path class="w1" d="M15.5 8.5a5 5 0 010 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path class="w2" d="M18 6a8.5 8.5 0 010 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    home: '<svg viewBox="0 0 24 24" width="25" height="25"><path d="M3.5 10.5L12 4l8.5 6.5V20a1 1 0 01-1 1H15v-6H9v6H4.5a1 1 0 01-1-1z" fill="currentColor"/></svg>',
+    practice: '<svg viewBox="0 0 24 24" width="25" height="25"><path d="M13 2L4.5 13.5H11L10 22l8.5-11.5H12z" fill="currentColor"/></svg>',
+    phrases: '<svg viewBox="0 0 24 24" width="25" height="25"><path d="M4 4h16a1 1 0 011 1v11a1 1 0 01-1 1h-9l-5 4v-4H4a1 1 0 01-1-1V5a1 1 0 011-1z" fill="currentColor"/></svg>',
+    me: '<svg viewBox="0 0 24 24" width="25" height="25"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M3.8 21a8.2 8.2 0 0116.4 0z" fill="currentColor"/></svg>',
+    share: '<svg viewBox="0 0 24 24" width="17" height="17" style="vertical-align:-3px"><path d="M12 3v12M7.5 7.5L12 3l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M8 11H6v9h12v-9h-2" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg>'
+  };
+  const RAYS = Array.from({ length: 8 }, (_, i) => `<path transform="rotate(${i * 45} 50 50)" d="M50 4 L56 19 L44 19 Z"/>`).join('');
+  function mascot(mood = 'happy', cls = '') {
+    const mouth = {
+      happy: '<path d="M40 56 Q50 66 60 56" fill="none" stroke="#5A3A00" stroke-width="3.4" stroke-linecap="round"/>',
+      wow: '<ellipse cx="50" cy="59" rx="6" ry="7" fill="#5A3A00"/><ellipse cx="50" cy="62" rx="3.5" ry="3" fill="#FF7A7A"/>',
+      sad: '<path d="M42 62 Q50 55 58 62" fill="none" stroke="#5A3A00" stroke-width="3.4" stroke-linecap="round"/>'
+    }[mood];
+    const eyes = mood === 'happy'
+      ? '<path d="M37 46 Q41 41 45 46 M55 46 Q59 41 63 46" fill="none" stroke="#5A3A00" stroke-width="3.2" stroke-linecap="round"/>'
+      : '<ellipse cx="41" cy="46" rx="3.4" ry="4.4" fill="#5A3A00"/><ellipse cx="59" cy="46" rx="3.4" ry="4.4" fill="#5A3A00"/><circle cx="42.2" cy="44.4" r="1.2" fill="#fff"/><circle cx="60.2" cy="44.4" r="1.2" fill="#fff"/>';
+    return `<svg class="mascot ${mood} ${cls}" viewBox="0 0 100 100" aria-hidden="true">
+      <g class="rays" fill="#FFD45C">${RAYS}</g>
+      <circle cx="50" cy="50" r="27" fill="#FFD45C"/><circle cx="50" cy="50" r="27" fill="url(#sunShade)"/>
+      <circle cx="35" cy="56" r="4.5" fill="#FF8A65" opacity=".45"/><circle cx="65" cy="56" r="4.5" fill="#FF8A65" opacity=".45"/>
+      ${eyes}${mouth}</svg>`;
+  }
+  const SVG_DEFS = '<svg width="0" height="0" style="position:absolute"><defs><radialGradient id="sunShade" cx="40%" cy="35%" r="70%"><stop offset="0" stop-color="#FFF3C4" stop-opacity=".9"/><stop offset=".55" stop-color="#FFD45C" stop-opacity="0"/><stop offset="1" stop-color="#F59E0B" stop-opacity=".55"/></radialGradient></defs></svg>';
+
+  const grad = (ch) => `--g1:${ch.c[0]};--g2:${ch.c[1]}`;
+  function ring(pct, size = 46, stroke = 5, label = '') {
+    const r = size / 2 - stroke, c = 2 * Math.PI * r;
+    return `<div class="ring" style="width:${size}px;height:${size}px"><svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+      <circle cx="${size / 2}" cy="${size / 2}" r="${r}" class="ring-bg" stroke-width="${stroke}"/>
+      <circle cx="${size / 2}" cy="${size / 2}" r="${r}" class="ring-fg" stroke-width="${stroke}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - Math.min(1, pct))}" transform="rotate(-90 ${size / 2} ${size / 2})"/>
+    </svg>${label ? `<span>${label}</span>` : ''}</div>`;
+  }
+  const avatar = (who, cls = '') => {
+    const p = C.cast[who] || { emoji: '🙂' };
+    return `<span class="ava ${cls} ${p.elder ? 'elder' : ''}">${p.emoji}</span>`;
+  };
+
+  // ---------- exercise builders ----------
+  function mkMC(item, dir, pool) {
+    const key = dir === 'en2tl' ? (x) => norm(x.tl) : (x) => norm(x.en);
+    const seen = new Set([key(item)]), out = [];
+    const take = (cands) => {
+      for (const c of shuffle(cands)) {
+        if (out.length >= 3) break;
+        if (c === item || c.isSentence !== item.isSentence || seen.has(key(c))) continue;
+        seen.add(key(c)); out.push(c);
+      }
+    };
+    take(pool); take(ALL);
+    return { t: 'mc', item, dir, options: shuffle([item, ...out]) };
+  }
+  function mkListen(item, pool) {
+    const st = mkMC(item, 'en2tl', pool);
+    st.t = 'listen';
+    return st;
+  }
+  function tokens(str, lang) {
+    const toks = stripParens(str).split(/\s+/).map((x) => x.replace(/[.,!?¿¡"“”]/g, '')).filter(Boolean);
+    if (toks.length && !(lang === 'en' && /^I($|')/.test(toks[0]))) toks[0] = toks[0].charAt(0).toLowerCase() + toks[0].slice(1);
+    return toks;
+  }
+  function tilesFor(answerText, lang, avoid, extraFrom, want) {
+    const answer = tokens(answerText, lang);
+    const used = new Set(answer.map(norm));
+    const extra = [];
+    for (const t of avoid) { if (extra.length >= want) break; if (!used.has(norm(t))) { used.add(norm(t)); extra.push(t); } }
+    for (const c of shuffle(extraFrom)) {
+      if (extra.length >= want) break;
+      for (const tk of shuffle(tokens(lang === 'tl' ? c.tl : c.en, lang))) {
+        if (extra.length >= want) break;
+        if (!used.has(norm(tk)) && tk.length > 1) { used.add(norm(tk)); extra.push(tk); }
+      }
+    }
+    return shuffle([...answer, ...extra]);
+  }
+  function mkBuild(item, dir, pool) {
+    const lang = dir === 'en2tl' ? 'tl' : 'en';
+    const text = lang === 'tl' ? item.tl : item.en;
+    const want = tokens(text, lang).length <= 3 ? 2 : 3;
+    const others = pool.filter((p) => p !== item).concat(ALL.filter((p) => p !== item));
+    const accepted = [text, ...((lang === 'tl' ? item.alt : item.enAlt) || [])].map((a) => norm(stripParens(a)));
+    return { t: 'build', item, dir, tiles: tilesFor(text, lang, [], others, want), accepted };
+  }
+  const mkType = (item) => ({ t: 'type', item });
+  function mkMatch(seed, pool) {
+    const chosen = [], seenTl = new Set(), seenEn = new Set();
+    const add = (it) => {
+      if (chosen.length >= 5 || it.isSentence) return;
+      const a = norm(it.tl), b = norm(it.en);
+      if (seenTl.has(a) || seenEn.has(b)) return;
+      seenTl.add(a); seenEn.add(b); chosen.push(it);
+    };
+    seed.forEach(add); shuffle(pool).forEach(add);
+    return { t: 'match', items: chosen, left: shuffle(chosen), right: shuffle(chosen) };
+  }
+  // Politeness: pick the right version for the person you're talking to.
+  function mkRegister(item) {
+    const elder = Math.random() < 0.72;
+    const person = elder ? pick(ELDERS) : pick(PEERS);
+    return {
+      t: 'register', item, person, answer: elder ? 'polite' : 'casual',
+      options: shuffle([{ tl: item.pair.casual, kind: 'casual' }, { tl: item.pair.polite, kind: 'polite' }])
+    };
+  }
+  // Politeness: rebuild the casual sentence respectfully, with tiles.
+  function mkPBuild(item, pool) {
+    const person = pick(ELDERS);
+    const polite = item.pair.polite, casual = item.pair.casual;
+    const politeSet = new Set(tokens(polite, 'tl').map(norm));
+    const trap = tokens(casual, 'tl').filter((t) => !politeSet.has(norm(t)));
+    const tiles = tilesFor(polite, 'tl', trap, pool.filter((p) => p !== item), Math.max(2, trap.length + 1));
+    return { t: 'pbuild', item, person, tiles, accepted: [norm(polite)] };
+  }
+  const typeable = (it) => !it.isSentence || tokens(it.tl, 'tl').length <= 4;
+
+  function randomStep(it, pool) {
+    const opts = [];
+    if (it.isSentence) {
+      opts.push(() => mkBuild(it, 'en2tl', pool), () => mkBuild(it, 'tl2en', pool));
+      if (typeable(it)) opts.push(() => mkType(it));
+    } else {
+      opts.push(() => mkMC(it, 'en2tl', pool), () => mkMC(it, 'tl2en', pool), () => mkType(it));
+      if (hasAudio(itemText(it))) opts.push(() => mkListen(it, pool));
+    }
+    if (it.pair) opts.push(() => mkRegister(it), () => mkPBuild(it, pool));
+    return pick(opts)();
+  }
+  function regen(st, pool) {
+    switch (st.t) {
+      case 'mc': return mkMC(st.item, st.dir, pool);
+      case 'listen': return mkListen(st.item, pool);
+      case 'build': return mkBuild(st.item, st.dir, pool);
+      case 'type': return mkType(st.item);
+      case 'register': return mkRegister(st.item);
+      case 'pbuild': return mkPBuild(st.item, pool);
+    }
+    return null;
+  }
+
+  function planNewLesson(l) {
+    const pool = uniqById([...l.items, ...learnedItems()]);
+    const words = l.items.filter((i) => !i.isSentence);
+    const sents = l.items.filter((i) => i.isSentence);
+    const steps = [];
+    words.forEach((w, i) => {
+      steps.push({ t: 'intro', item: w });
+      steps.push(i % 2 && hasAudio(itemText(w)) ? mkListen(w, pool) : mkMC(w, 'en2tl', pool));
+      if (i === 2 && words.length > 4) {
+        const seen = words.slice(0, 3);
+        steps.push(mkMatch(seen, pool.filter((p) => !l.items.includes(p) || seen.includes(p))));
+      }
+    });
+    sents.forEach((s) => {
+      if (words.length < 3) steps.push({ t: 'intro', item: s });
+      steps.push(mkBuild(s, 'en2tl', pool));
+    });
+    shuffle(l.items.filter((i) => i.pair)).slice(0, 3).forEach((it, i) => steps.push(i % 2 ? mkPBuild(it, pool) : mkRegister(it)));
+    const review = sample(words, Math.min(3, words.length)).map((w, i) => {
+      if (i === 0) return mkType(w);
+      if (i === 1) return mkMC(w, 'tl2en', pool);
+      return hasAudio(itemText(w)) ? mkListen(w, pool) : mkMC(w, 'tl2en', pool);
+    });
+    steps.push(...shuffle(review));
+    if (sents.length) steps.push(mkBuild(pick(sents), 'tl2en', pool));
+    if (words.length >= 3) steps.push(mkMatch(shuffle(words), pool));
+    if (l.chat) steps.push({ t: 'chat', chat: l.chat });
+    return { steps, pool };
+  }
+  function planReview(items, extra, chatFrom) {
+    const pool = uniqById([...items, ...extra]);
+    const steps = items.map((it) => randomStep(it, pool));
+    const words = items.filter((i) => !i.isSentence);
+    if (words.length >= 3) steps.splice(Math.floor(steps.length / 2), 0, mkMatch(shuffle(words), pool));
+    if (chatFrom && chatFrom.chat) steps.push({ t: 'chat', chat: chatFrom.chat });
+    return { steps, pool };
+  }
+  function reviewItems(limit = 10, filter = () => true) {
+    return learnedItems().filter(filter)
+      .map((it) => ({ it, r: S.items[it.id] || { b: 0, due: 0 } }))
+      .sort((a, b) => (a.r.due - b.r.due) || (a.r.b - b.r.b) || (Math.random() - 0.5))
+      .slice(0, limit).map((x) => x.it);
+  }
+
+  // ---------- app state ----------
+  let view = 'home', tab = 'home', chapterIdx = 0, lastView = 'home';
+  let L = null, R = null;
+  const phraseFilter = { q: '', all: false };
+
+  function startSession(mode, lesson) {
+    if (view !== 'result') lastView = view === 'chapter' ? 'chapter' : 'home';
+    let plan;
+    if (mode === 'lesson' && !isDone(lesson)) plan = planNewLesson(lesson);
+    else if (mode === 'lesson') { mode = 'replay'; plan = planReview(shuffle(lesson.items).slice(0, 9), learnedItems(), lesson); }
+    else if (mode === 'polite') {
+      const items = reviewItems(8, (it) => it.pair);
+      if (items.length < 2) return;
+      const pool = uniqById([...items, ...learnedItems()]);
+      plan = { steps: shuffle(items.flatMap((it) => [mkRegister(it), mkPBuild(it, pool)])).slice(0, 12), pool };
+    } else if (mode === 'listen') {
+      const items = reviewItems(10, (it) => !it.isSentence && hasAudio(itemText(it)));
+      if (items.length < 4) return;
+      const pool = uniqById([...items, ...learnedItems()]);
+      plan = { steps: items.map((it) => mkListen(it, pool)), pool };
+    } else {
+      const items = reviewItems(10);
+      if (!items.length) return;
+      plan = planReview(items, learnedItems());
+    }
+    L = {
+      mode, lesson, steps: plan.steps, pool: plan.pool, idx: 0, orig: plan.steps.length,
+      progress: 0, correct: 0, mistakes: 0, combo: 0, bestCombo: 0, res: {}, start: Date.now(),
+      answered: false, sel: null, built: [], mSel: null, matched: new Set(), chat: null
+    };
+    // warm up the voice clips for this session
+    const used = uniqById(plan.steps.filter((s) => s.item).map((s) => s.item));
+    prefetch(used.flatMap((it) => [[itemText(it), 'f']].concat(it.pair ? [[it.pair.casual, 'f'], [it.pair.polite, 'f']] : [])));
+    view = 'lesson';
+    closeSheet();
+    render();
+  }
+
+  function finishSession() {
+    const secs = Math.round((Date.now() - L.start) / 1000);
+    const total = L.correct + L.mistakes;
+    const acc = total ? Math.round((L.correct / total) * 100) : 100;
+    let xp = L.mode === 'lesson' ? 20 : 12;
+    if (acc === 100) xp += 5;
+    Object.entries(L.res).forEach(([id, ok]) => updateItem(id, ok));
+    if (L.mode === 'lesson' || L.mode === 'replay') S.done[L.lesson.id] = (S.done[L.lesson.id] || 0) + 1;
+    const goalBefore = xpToday() >= S.settings.goal;
+    const firstToday = recordActivity(xp);
+    R = {
+      mode: L.mode, lesson: L.lesson, xp, acc, secs, streak: S.streak, firstToday,
+      goalReached: !goalBefore && xpToday() >= S.settings.goal,
+      learned: L.mode === 'lesson' ? L.lesson.items.filter((i) => !i.isSentence).slice(0, 8) : []
+    };
+    L = null; view = 'result';
+    render(); sfx.win(); confetti();
+  }
+
+  // ---------- rendering ----------
+  function render() {
+    stopVoice();
+    if (view === 'lesson') renderLesson();
+    else if (view === 'result') renderResult();
+    else if (view === 'chapter') renderChapter();
+    else renderHome();
+  }
+
+  function timeOfDay() {
+    const h = new Date().getHours();
+    if (h < 11) return { tl: 'Magandang umaga!', en: 'Good morning!', g: ['#FFE9D6', '#E0855A'] };
+    if (h < 13) return { tl: 'Magandang tanghali!', en: 'Good noon!', g: ['#FFF1CF', '#B97C22'] };
+    if (h < 18) return { tl: 'Magandang hapon!', en: 'Good afternoon!', g: ['#FCE4E8', '#CF667D'] };
+    return { tl: 'Magandang gabi!', en: 'Good evening!', g: ['#E9E4FA', '#7F6DCB'] };
+  }
+
+  function tabBar() {
+    const tabs = [['home', 'Learn'], ['practice', 'Practice'], ['phrases', 'Phrases'], ['me', 'Me']];
+    return `<nav class="tabbar">${tabs.map(([k, label]) =>
+      `<button class="tab ${tab === k ? 'active' : ''}" data-act="tab" data-tab="${k}">${ICON[k]}<span>${label}</span></button>`).join('')}</nav>`;
+  }
+  const isStandalone = () => window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+  const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  function renderHome() {
+    let body;
+    if (tab === 'practice') body = practiceTab();
+    else if (tab === 'phrases') body = phrasesTab();
+    else if (tab === 'me') body = meTab();
+    else body = homeTab();
+    app.innerHTML = `<div class="screen home"><main class="scroll" id="scroll">${body}</main>${tabBar()}</div>`;
+    if (tab === 'phrases') bindPhraseSearch();
+  }
+
+  function statPills(light) {
+    const st = streakNow();
+    return `<div class="pills ${light ? 'light' : ''}">
+      <button class="pill ${st ? 'hot' : ''}" data-act="tab" data-tab="me"><span class="flame">🔥</span>${st}</button>
+      <button class="pill" data-act="tab" data-tab="me">${ring(xpToday() / S.settings.goal, 22, 3.5)}${xpToday()}<small>/${S.settings.goal}</small></button>
+    </div>`;
+  }
+
+  function homeTab() {
+    const tod = timeOfDay();
+    const greetText = tod.tl.replace('!', '');
+    const nl = nextLesson();
+    let cont;
+    if (nl) {
+      const ch = nl.chapter;
+      cont = `<button class="continue" style="${grad(ch)}" data-act="start" data-l="${nl.index}">
+        <div class="cont-emoji">${ch.emoji}</div>
+        <div class="cont-txt">
+          <div class="kicker">${S.sessions ? 'Up next' : 'Start here'} · Chapter ${ch.index + 1}, lesson ${nl.num}</div>
+          <div class="cont-title">${esc(nl.title)}</div>
+          <div class="cont-sub">${esc(ch.title)} — ${esc(ch.en)}${nl.chat ? ' · 💬 conversation' : ''}</div>
+        </div>
+        <div class="cont-go">${ICON.play}</div>
+      </button>`;
+    } else {
+      cont = `<button class="continue" style="--g1:#E9E4FA;--g2:#7F6DCB" data-act="practice">
+        <div class="cont-emoji">🏆</div><div class="cont-txt"><div class="kicker">Course complete!</div><div class="cont-title">Keep it fresh</div><div class="cont-sub">Smart review of your words</div></div><div class="cont-go">${ICON.play}</div></button>`;
+    }
+    const install = (!isStandalone() && !S.installDismissed && isIOS()) ? `<div class="install card">
+      <div><b>Put Tara! on your Home Screen</b><br>Tap ${ICON.share} <b>Share</b> → <b>Add to Home Screen</b>. It opens full screen, like a real app.</div>
+      <button class="icon-btn" data-act="dismiss-install" aria-label="Dismiss">${ICON.x}</button></div>` : '';
+
+    const plan = STAGES.map((sg) => {
+      const total = sg.chapters.reduce((a, ch) => a + ch.lessons.length, 0);
+      const done = sg.chapters.reduce((a, ch) => a + chapterDone(ch), 0);
+      return `<section class="stage">
+        <div class="stage-h"><div class="stage-num">${sg.index + 1}</div><div><div class="stage-kicker">Stage ${sg.index + 1} · ${done}/${total} lessons</div>
+          <h2>${esc(sg.title)} <span>${esc(sg.en)}</span></h2><p>${esc(sg.about)}</p></div></div>
+        <div class="ch-list">${sg.chapters.map(chapterCard).join('')}</div>
+      </section>`;
+    }).join('');
+
+    return `<header class="hero" style="--g1:${tod.g[0]};--g2:${tod.g[1]}">
+        <div class="hero-top"><div class="brand">Tara!</div>${statPills(true)}</div>
+        <div class="hero-greet">
+          <button class="greet" data-act="play" data-text="${esc(greetText)}" data-voice="f">${esc(tod.tl)}${hasAudio(greetText) ? ' <span class="greet-spk">🔊</span>' : ''}</button>
+          <p>${esc(tod.en)} Ready for some Tagalog?</p>
+        </div>
+        ${mascot('happy', 'hero-sun')}
+      </header>
+      <div class="home-body">
+        ${cont}
+        ${install}
+        <div class="section-h"><h3>Your learning plan</h3><span>${LESSONS.filter(isDone).length}/${LESSONS.length} lessons</span></div>
+        ${plan}
+        <p class="fine center">${ALL.length} words & phrases · ${LESSONS.filter((l) => l.chat).length} conversations · real Filipino voices</p>
+      </div>`;
+  }
+
+  function chapterCard(ch) {
+    const done = chapterDone(ch), total = ch.lessons.length;
+    const nl = nextLesson();
+    const state = done === total ? 'done' : (nl && nl.chapter === ch) || done > 0 ? 'active' : 'idle';
+    return `<button class="ch-card ${state}" style="${grad(ch)}" data-act="chapter" data-c="${ch.index}">
+      <div class="ch-icon">${ch.emoji}</div>
+      <div class="ch-txt">
+        <div class="ch-kicker">Chapter ${ch.index + 1}${state === 'done' ? ' · ✓ done' : state === 'active' ? ' · in progress' : ''}</div>
+        <div class="ch-title">${esc(ch.title)}</div>
+        <div class="ch-en">${esc(ch.en)}</div>
+      </div>
+      ${ring(done / total, 44, 4.5, state === 'done' ? '✓' : `${done}/${total}`)}
+    </button>`;
+  }
+
+  function renderChapter() {
+    const ch = CHAPTERS[chapterIdx];
+    const nl = nextLesson();
+    const rows = ch.lessons.map((l) => {
+      const done = isDone(l), cur = nl === l;
+      const words = l.items.filter((i) => !i.isSentence).slice(0, 4).map((i) => i.tl);
+      const preview = (words.length ? words : l.items.slice(0, 2).map((i) => stripParens(i.tl))).join(' · ');
+      const hasPo = l.items.some((i) => i.pair);
+      return `<li class="tl-row ${done ? 'done' : cur ? 'current' : ''}">
+        <button data-act="lesson" data-l="${l.index}">
+          <span class="tl-dot">${done ? ICON.check : cur ? ICON.play : l.num}</span>
+          <span class="tl-body"><b>${esc(l.title)}</b><small>${esc(preview)}</small>
+            <span class="tags">${l.chat ? '<span class="tag">💬 Conversation</span>' : ''}${hasPo ? '<span class="tag">🙏 Po practice</span>' : ''}${done ? `<span class="tag ok">Done ${S.done[l.id]}×</span>` : ''}</span>
+          </span>
+        </button>
+      </li>`;
+    }).join('');
+    app.innerHTML = `<div class="screen chapter" style="${grad(ch)}">
+      <main class="scroll">
+        <header class="ch-hero">
+          <div class="ch-hero-top"><button class="icon-btn light" data-act="back" aria-label="Back">${ICON.back}</button>
+            <button class="glass-btn" data-act="tips" data-c="${ch.index}">📖 Tips</button></div>
+          <div class="ch-hero-emoji">${ch.emoji}</div>
+          <div class="kicker">Stage ${ch.stage.index + 1} · Chapter ${ch.index + 1}</div>
+          <h1>${esc(ch.title)}</h1>
+          <p class="ch-hero-en">${esc(ch.en)}</p>
+          <div class="goal glass">🎯 <span><b>Goal:</b> ${esc(ch.goal)}</span></div>
+        </header>
+        <ol class="timeline">${rows}</ol>
+        <div class="pad"><button class="card row-btn" data-act="tips" data-c="${ch.index}"><span class="row-emoji">📖</span><span><b>Chapter guide</b><br><small>${ch.tips.length} tips about ${esc(ch.en.toLowerCase())}</small></span><span class="chev">›</span></button></div>
+      </main>
+    </div>`;
+  }
+
+  function practiceTab() {
+    const learned = learnedItems();
+    if (!learned.length) {
+      return `<div class="page-h"><h1>Practice</h1></div><div class="empty">${mascot('wow', 'big')}<h2>Nothing to practice yet</h2><p>Finish your first lesson and your words show up here for review.</p>
+        <button class="btn primary" data-act="tab" data-tab="home">Go to lessons</button></div>`;
+    }
+    const due = learned.filter(isDue).length;
+    const pairs = learned.filter((i) => i.pair).length;
+    const audioCount = learned.filter((i) => !i.isSentence && hasAudio(itemText(i))).length;
+    const strong = learned.filter((it) => strength(it) >= 4).length;
+    const drill = (act, emoji, title, sub, ok, g) => `<button class="drill ${ok ? '' : 'off'}" style="--g1:${g[0]};--g2:${g[1]}" data-act="${ok ? act : 'noop'}">
+      <span class="drill-emoji">${emoji}</span><b>${title}</b><small>${ok ? sub : 'Unlocks as you learn'}</small></button>`;
+    return `<div class="page-h"><h1>Practice</h1>${statPills(false)}</div>
+      <div class="pad">
+        <button class="continue" style="--g1:#DFEBFA;--g2:#5A88CF" data-act="practice">
+          <div class="cont-emoji">🧠</div>
+          <div class="cont-txt"><div class="kicker">Smart review</div><div class="cont-title">${due ? `${due} ${due === 1 ? 'word' : 'words'} ready` : 'All caught up!'}</div>
+          <div class="cont-sub">${due ? 'Words you are about to forget come back first' : 'Practice anyway to make words stronger'}</div></div>
+          <div class="cont-go">${ICON.play}</div>
+        </button>
+        <div class="grid2">
+          ${drill('polite', '🙏', 'Po & opo drill', `${pairs} phrases · who gets po?`, pairs >= 2, ['#F5E3F0', '#B06C9F'])}
+          ${drill('listen', '🎧', 'Listening', `${audioCount} words · train your ear`, audioCount >= 4, ['#DAF0F2', '#3C95A3'])}
+        </div>
+        <div class="grid2">
+          <div class="card mini"><div class="mini-num">${learned.length}</div><div class="mini-lbl">words learned</div></div>
+          <div class="card mini"><div class="mini-num">${strong}</div><div class="mini-lbl">words mastered</div></div>
+        </div>
+        <div class="section-h"><h3>Guides</h3></div>
+        <button class="card row-btn" data-act="guide"><span class="row-emoji">🗣️</span><span><b>Pronunciation guide</b><br><small>How Tagalog sounds work</small></span><span class="chev">›</span></button>
+        <button class="card row-btn" data-act="tips" data-c="1"><span class="row-emoji">🙏</span><span><b>Po & opo explained</b><br><small>Who gets po, and where it goes</small></span><span class="chev">›</span></button>
+        <button class="card row-btn" data-act="tips" data-c="${CHAPTERS.findIndex((c) => c.id === 'little')}"><span class="row-emoji">✨</span><span><b>The little words</b><br><small>na, pa, lang, naman, ba</small></span><span class="chev">›</span></button>
+      </div>`;
+  }
+
+  function dots(it) {
+    const b = strength(it);
+    return `<span class="dots">${Array.from({ length: 5 }, (_, i) => `<i class="${i < Math.ceil(b * 5 / MAX_BOX) ? 'on' : ''}"></i>`).join('')}</span>`;
+  }
+  function phraseListHTML() {
+    const learned = new Set(learnedItems().map((i) => i.id));
+    const q = norm(phraseFilter.q);
+    let any = false;
+    const html = CHAPTERS.map((ch) => {
+      const items = uniqById(ch.lessons.flatMap((l) => l.items)).filter((it) =>
+        (phraseFilter.all || learned.has(it.id)) && (!q || norm(it.tl).includes(q) || norm(it.en).includes(q) || (it.pair && norm(it.pair.polite).includes(q))));
+      if (!items.length) return '';
+      any = true;
+      return `<h3 class="list-h"><span class="list-emoji" style="${grad(ch)}">${ch.emoji}</span>${esc(ch.title)} <small>${esc(ch.en)}</small></h3>
+        <div class="card list">${items.map((it) => `<div class="word-row">
+          ${spk(itemText(it))}
+          <button class="wr-main" data-act="word" data-id="${it.id}"><b>${esc(it.tl)}</b><span>${esc(it.en)}</span>${it.polite ? `<em>🙏 ${esc(it.polite)}</em>` : ''}</button>
+          ${learned.has(it.id) ? dots(it) : ''}
+        </div>`).join('')}</div>`;
+    }).join('');
+    return any ? html : `<div class="empty small"><p>${q ? 'No matches.' : 'Words you learn appear here. Switch to <b>All</b> to browse the whole phrasebook.'}</p></div>`;
+  }
+  function phrasesTab() {
+    return `<div class="page-h"><h1>Phrasebook</h1></div>
+      <div class="pad">
+        <input id="psearch" class="search" type="search" placeholder="Search English or Tagalog" value="${esc(phraseFilter.q)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        <div class="seg"><button class="${!phraseFilter.all ? 'on' : ''}" data-act="pfilter" data-all="0">Learned</button><button class="${phraseFilter.all ? 'on' : ''}" data-act="pfilter" data-all="1">All ${ALL.length}</button></div>
+        <div id="plist">${phraseListHTML()}</div>
+      </div>`;
+  }
+  function bindPhraseSearch() {
+    const inp = document.getElementById('psearch');
+    if (inp) inp.addEventListener('input', () => { phraseFilter.q = inp.value; document.getElementById('plist').innerHTML = phraseListHTML(); });
+  }
+
+  function meTab() {
+    const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - (6 - i)); return d; });
+    const vals = days.map((d) => S.xpDays[todayKey(d)] || 0);
+    const max = Math.max(S.settings.goal, ...vals);
+    const audioFiles = new Set(Object.values(AIDX)).size;
+    return `<div class="page-h"><h1>Profile</h1></div>
+      <div class="pad">
+        <div class="grid2">
+          <div class="card mini"><div class="mini-num">🔥 ${streakNow()}</div><div class="mini-lbl">day streak · best ${S.best}</div></div>
+          <div class="card mini"><div class="mini-num">⚡ ${S.xp}</div><div class="mini-lbl">total XP</div></div>
+          <div class="card mini"><div class="mini-num">${learnedItems().length}</div><div class="mini-lbl">words learned</div></div>
+          <div class="card mini"><div class="mini-num">${LESSONS.filter(isDone).length}<small>/${LESSONS.length}</small></div><div class="mini-lbl">lessons done</div></div>
+        </div>
+        <div class="card">
+          <div class="card-h">This week</div>
+          <div class="week">${days.map((d, i) => `<div class="wk"><div class="wk-bar"><i style="height:${Math.round((vals[i] / max) * 100)}%" class="${vals[i] >= S.settings.goal ? 'hit' : ''}"></i></div><span>${d.toLocaleDateString(undefined, { weekday: 'narrow' })}</span></div>`).join('')}</div>
+          <div class="fine">A new lesson gives 20–25 XP, a review 12–17 XP.</div>
+        </div>
+        <div class="card">
+          <div class="card-h">Daily goal</div>
+          <div class="chips-row">${[15, 30, 50, 80].map((g) => `<button class="chip-btn ${S.settings.goal === g ? 'on' : ''}" data-act="goal" data-g="${g}">${g} XP<br><small>${{ 15: 'Casual', 30: 'Regular', 50: 'Serious', 80: 'Intense' }[g]}</small></button>`).join('')}</div>
+        </div>
+        <div class="card list">
+          <label class="set-row"><span>🔊 Play voice automatically</span><input type="checkbox" class="switch" data-set="autoplay" ${S.settings.autoplay ? 'checked' : ''}></label>
+          <label class="set-row"><span>🎵 Sound effects</span><input type="checkbox" class="switch" data-set="sound" ${S.settings.sound ? 'checked' : ''}></label>
+          ${audioFiles ? `<button class="set-row" data-act="save-audio"><span>📥 ${S.audioSaved ? 'Voice saved for offline ✓' : 'Save voice for offline use'}</span><small>${audioFiles} clips</small></button>` : ''}
+        </div>
+        ${!isStandalone() ? `<div class="card"><div class="card-h">Install on iPhone</div><ol class="steps"><li>Open this page in <b>Safari</b>.</li><li>Tap ${ICON.share} <b>Share</b>.</li><li>Choose <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol><p class="fine">Safari and the Home Screen app keep separate progress, so install it before you build your streak. No sound? Check that your iPhone isn't on silent.</p></div>` : ''}
+        <div class="card list">
+          <button class="set-row" data-act="backup"><span>Copy backup code</span><span class="chev">›</span></button>
+          <button class="set-row" data-act="restore"><span>Restore from backup</span><span class="chev">›</span></button>
+          <button class="set-row danger" data-act="reset"><span>Reset all progress</span><span class="chev">›</span></button>
+        </div>
+        <p class="fine center">Tara! · ${STAGES.length} stages · ${CHAPTERS.length} chapters · ${LESSONS.length} lessons<br>Voices: Microsoft Filipino neural voices (Blessica & Angelo)</p>
+      </div>`;
+  }
+
+  // ---------- lesson screen ----------
+  const progressPct = () => Math.min(100, Math.round((L.progress / L.orig) * 100));
+  function renderLesson() {
+    const st = L.steps[L.idx];
+    const ch = L.lesson ? L.lesson.chapter : (st.item ? st.item.lesson.chapter : CHAPTERS[1]);
+    app.innerHTML = `<div class="screen lesson" style="${grad(ch)}">
+      <header class="lesson-top">
+        <button class="icon-btn" data-act="quit" aria-label="Quit lesson">${ICON.x}</button>
+        <div class="bar"><div class="bar-fill" style="width:${progressPct()}%"></div></div>
+        <div class="combo ${L.combo >= 3 ? 'show' : ''}">🔥${L.combo}</div>
+      </header>
+      <main class="ex" id="ex">${stepHTML(st)}</main>
+      <footer class="footer" id="footer">${footerHTML(st)}</footer>
+    </div>`;
+    afterStep(st);
+  }
+
+  function personCard(who, sub) {
+    const p = C.cast[who];
+    return `<div class="person">${avatar(who, 'lg')}<div><div class="person-name">${esc(p.name)}</div><div class="person-role">${esc(p.role)}${sub ? ` · ${sub}` : ''}</div></div></div>`;
+  }
+  const pairCard = (it) => `<div class="pair-card"><div class="pair"><small>😎 Casual</small><b>${esc(it.pair.casual)}</b>${spk(it.pair.casual, 'f', 'mini')}</div><div class="pair polite"><small>🙏 With elders</small><b>${esc(it.pair.polite)}</b>${spk(it.pair.polite, 'f', 'mini')}</div></div>`;
+
+  function stepHTML(st) {
+    const it = st.item;
+    switch (st.t) {
+      case 'intro': {
+        const t = itemText(it);
+        return `<div class="intro pop-in">
+          <div class="badge-new">✨ ${it.isSentence ? 'New phrase' : 'New word'}</div>
+          <div class="intro-card">
+            <div class="big-tl">${esc(it.tl)}</div>
+            <div class="big-en">${esc(it.en)}</div>
+            ${hasAudio(t) ? `<div class="audio-row">${spk(t, 'f', 'big')}${slowBtn(t)}</div>` : ''}
+          </div>
+          ${it.pair ? pairCard(it) : ''}
+          ${it.note ? `<div class="note"><span>💡</span><span>${esc(it.note)}</span></div>` : ''}
+          ${hasAudio(t) ? '<p class="say-it">🗣️ Say it out loud after the voice!</p>' : ''}
+        </div>`;
+      }
+      case 'mc': {
+        const ctxNote = /\(/.test(it.en) ? `<small class="ctx">${esc(it.en.match(/\(([^)]*)\)/)[1])}</small>` : '';
+        const prompt = st.dir === 'en2tl'
+          ? `How do you say <span class="hl">“${esc(stripParens(it.en) || it.en)}”</span>?${ctxNote}`
+          : `What does <span class="hl">“${esc(it.tl)}”</span> mean? ${spk(itemText(it))}`;
+        return `<h2 class="prompt">${prompt}</h2>
+          <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(st.dir === 'en2tl' ? o.tl : o.en)}</span></button>`).join('')}</div>`;
+      }
+      case 'listen':
+        return `<h2 class="prompt">Tap what you hear</h2>
+          <div class="listen-box"><button class="listen-btn" data-act="play" data-text="${esc(itemText(it))}" data-voice="f" aria-label="Play">${ICON.speaker}</button>${slowBtn(itemText(it))}</div>
+          <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(o.tl)}</span></button>`).join('')}</div>`;
+      case 'build': {
+        const src = st.dir === 'en2tl' ? it.en : it.tl;
+        return `<h2 class="prompt">${st.dir === 'en2tl' ? 'Say this in Tagalog' : 'What does this mean?'}</h2>
+          <div class="bubble-row">${mascot('happy', 'ava-sun')}<div class="bubble">${st.dir === 'tl2en' ? spk(itemText(it), 'f', 'mini') : ''}<span>${esc(src)}</span></div></div>
+          <div class="answer-line" id="answer">${buildAnswerHTML(st)}</div>
+          <div class="bank fresh" id="bank">${buildBankHTML(st)}</div>`;
+      }
+      case 'pbuild':
+        return `<h2 class="prompt">Make it respectful 🙏</h2>
+          ${personCard(st.person, 'use po')}
+          <div class="casual-line"><small>😎 Casual</small><b>${esc(it.pair.casual)}</b><span>“${esc(stripParens(it.en))}”</span></div>
+          <p class="hint-line">Say it to ${esc(C.cast[st.person].name)}:</p>
+          <div class="answer-line" id="answer">${buildAnswerHTML(st)}</div>
+          <div class="bank fresh" id="bank">${buildBankHTML(st)}</div>`;
+      case 'register':
+        return `<h2 class="prompt">Who are you talking to?</h2>
+          ${personCard(st.person)}
+          <p class="hint-line">You want to say <b>“${esc(stripParens(it.en))}”</b>. Which fits?</p>
+          <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(o.tl)}</span></button>`).join('')}</div>`;
+      case 'type':
+        return `<h2 class="prompt">Write this in Tagalog</h2>
+          <div class="bubble-row">${mascot('happy', 'ava-sun')}<div class="bubble"><span>${esc(it.en)}</span></div></div>
+          <textarea id="typein" class="typein" rows="2" placeholder="Type in Tagalog…" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="done"></textarea>`;
+      case 'match':
+        return `<h2 class="prompt">Match the pairs</h2>
+          <div class="match"><div class="col">${st.left.map((x, i) => matchBtn(x, 'l', i, x.tl)).join('')}</div><div class="col">${st.right.map((x, i) => matchBtn(x, 'r', i, x.en)).join('')}</div></div>`;
+      case 'chat': {
+        const p = C.cast[st.chat.with];
+        return `<div class="chat">
+          <div class="chat-head">${avatar(st.chat.with, 'lg')}<div><div class="chat-title">${esc(st.chat.title)}</div><div class="person-role">${esc(p.name)} · ${esc(p.role)}</div>
+            <div class="chat-badge ${p.elder ? 'po' : 'casual'}">${p.elder ? '🙏 Elder — use po' : '😎 Casual is fine'}</div></div></div>
+          <div class="chat-log" id="chatlog"></div>
+          <div class="chat-choices" id="choices"></div>
+        </div>`;
+      }
+    }
+    return '';
+  }
+
+  function bubbleHTML(m, partner) {
+    const voice = C.voiceOf(m.me ? 'me' : m.who, partner);
+    if (m.me) return `<div class="msg me pop-in"><div class="msg-b"><b>${esc(m.tl)}</b><small>${esc(m.en)}</small></div></div>`;
+    return `<div class="msg them pop-in">${avatar(m.who, 'sm')}<div class="msg-b"><div class="msg-tl"><b>${esc(m.tl)}</b>${spk(m.tl, voice, 'mini')}</div>
+      <button class="reveal" data-act="reveal"><small class="blur">${esc(m.en)}</small></button></div></div>`;
+  }
+
+  function matchBtn(x, side, i, label) {
+    const matched = L.matched.has(x.id);
+    const sel = L.mSel && L.mSel.side === side && L.mSel.i === i;
+    return `<button class="mt ${matched ? 'done' : ''} ${sel ? 'sel' : ''}" data-act="mt" data-side="${side}" data-i="${i}" ${matched ? 'disabled' : ''}>${esc(label)}</button>`;
+  }
+  const buildAnswerHTML = (st) => L.built.map((ti, p) => `<button class="tile in" data-act="untile" data-p="${p}">${esc(st.tiles[ti])}</button>`).join('') || '<span class="answer-ph">Tap the words below</span>';
+  const buildBankHTML = (st) => st.tiles.map((t, i) => `<button class="tile ${L.built.includes(i) ? 'ghost' : ''}" data-act="tile" data-i="${i}" ${L.built.includes(i) ? 'disabled' : ''}>${esc(t)}</button>`).join('');
+
+  function footerHTML(st) {
+    if (st.t === 'intro') return `<button class="btn primary wide" data-act="next">Continue</button>`;
+    if (st.t === 'match') return `<div class="hint">Tap a Tagalog word, then its meaning</div>`;
+    if (st.t === 'chat') return `<div class="hint">Tap a message to see the English · 🔊 to replay</div>`;
+    return `<button class="btn primary wide" data-act="check" id="checkBtn" ${canCheck(st) ? '' : 'disabled'}>Check</button>`;
+  }
+  function canCheck(st) {
+    if (st.t === 'mc' || st.t === 'listen' || st.t === 'register') return L.sel !== null;
+    if (st.t === 'build' || st.t === 'pbuild') return L.built.length > 0;
+    if (st.t === 'type') { const el = document.getElementById('typein'); return !!(el && el.value.trim()); }
+    return false;
+  }
+  function refreshCheck() { const b = document.getElementById('checkBtn'); if (b) b.disabled = !canCheck(L.steps[L.idx]); }
+
+  function afterStep(st) {
+    if (st.t === 'intro') autoplay(itemText(st.item));
+    if (st.t === 'listen') setTimeout(() => { if (L && L.steps[L.idx] === st) play(itemText(st.item)); }, 300);
+    if (st.t === 'mc' && st.dir === 'tl2en') autoplay(itemText(st.item));
+    if (st.t === 'type') {
+      const el = document.getElementById('typein');
+      el.addEventListener('input', refreshCheck);
+      el.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (canCheck(st)) check(); } });
+      setTimeout(() => el.focus(), 60);
+    }
+    if (st.t === 'chat') {
+      L.chat = { pos: 0, mistakes: 0, options: null };
+      prefetch(st.chat.lines.map((ln) => [ln.tl, C.voiceOf(ln.me ? 'me' : ln.who, st.chat.with)]));
+      runChat(L.chat);
+    }
+  }
+
+  // ---------- conversations ----------
+  async function runChat(cs) {
+    const st = L.steps[L.idx], c = st.chat;
+    const alive = () => L && L.chat === cs;
+    const log = document.getElementById('chatlog');
+    while (alive() && cs.pos < c.lines.length) {
+      const line = c.lines[cs.pos];
+      if (line.me) { showChoices(cs, line); return; }
+      const typing = document.createElement('div');
+      typing.className = 'msg them typing';
+      typing.innerHTML = `${avatar(line.who, 'sm')}<div class="msg-b"><i></i><i></i><i></i></div>`;
+      log.appendChild(typing); scrollChat();
+      await wait(600 + Math.min(800, line.tl.length * 12));
+      if (!alive()) return;
+      typing.remove();
+      cs.pos++;
+      log.insertAdjacentHTML('beforeend', bubbleHTML(line, c.with)); scrollChat(); sfx.pop();
+      const voice = C.voiceOf(line.who, c.with);
+      if (hasAudio(line.tl, voice)) await Promise.race([play(line.tl, voice), wait(7000)]);
+      else await wait(500 + line.tl.length * 30);
+      await wait(250);
+    }
+    if (alive()) {
+      const m = cs.mistakes;
+      answer(st, true, m ? `Conversation done — ${m} slip${m > 1 ? 's' : ''}, and that's how you learn!` : 'Perfect conversation! 🎉');
+    }
+  }
+  function showChoices(cs, line) {
+    const opts = shuffle([{ tl: line.tl, en: line.en, ok: true }, ...line.wrong.map((x) => ({ ...x, ok: false }))]);
+    cs.options = opts;
+    const box = document.getElementById('choices');
+    box.innerHTML = `<div class="choices-h">Your turn — what do you say?</div>${opts.map((o, i) => `<button class="choice" data-act="choice" data-i="${i}"><b>${esc(o.tl)}</b><small>${esc(o.en)}</small></button>`).join('')}<div class="why" id="why"></div>`;
+    box.classList.remove('slide-up'); void box.offsetWidth; box.classList.add('slide-up');
+    scrollChat();
+  }
+  function chooseChat(i, el) {
+    const cs = L.chat, st = L.steps[L.idx];
+    const o = cs && cs.options && cs.options[i];
+    if (!o) return;
+    const line = st.chat.lines[cs.pos];
+    if (o.ok) {
+      cs.options = null; cs.pos++;
+      document.getElementById('choices').innerHTML = '';
+      document.getElementById('chatlog').insertAdjacentHTML('beforeend', bubbleHTML(line, st.chat.with));
+      scrollChat(); sfx.ok();
+      L.combo++; L.bestCombo = Math.max(L.bestCombo, L.combo);
+      const voice = C.voiceOf('me', st.chat.with);
+      const go = () => { if (L && L.chat === cs) runChat(cs); };
+      if (hasAudio(line.tl, voice)) Promise.race([play(line.tl, voice), wait(7000)]).then(() => wait(200)).then(go);
+      else wait(500).then(go);
+    } else {
+      cs.mistakes++; L.mistakes++; L.combo = 0; sfx.bad();
+      app.querySelector('.combo')?.classList.remove('show');
+      el.classList.add('wrong', 'shake'); el.disabled = true;
+      const why = document.getElementById('why');
+      why.innerHTML = `${mascot('sad', 'why-sun')}<span>${esc(o.why)}</span>`;
+      why.classList.remove('show'); void why.offsetWidth; why.classList.add('show');
+      scrollChat();
+    }
+  }
+  function scrollChat() { const ex = document.getElementById('ex'); if (ex) requestAnimationFrame(() => ex.scrollTo({ top: ex.scrollHeight, behavior: 'smooth' })); }
+
+  // ---------- checking ----------
+  function gradeTyped(item, input) {
+    const n = norm(input);
+    const answers = [item.tl, ...(item.alt || [])].map(norm);
+    if (answers.includes(n)) return { ok: true };
+    for (const a of answers) {
+      const tol = a.length >= 12 ? 2 : a.length >= 5 ? 1 : 0;
+      if (lev(a, n) <= tol) return { ok: true, typo: true };
+    }
+    return { ok: false };
+  }
+  function check() {
+    const st = L.steps[L.idx];
+    if (L.answered || !canCheck(st)) return;
+    let ok = false, note = '';
+    if (st.t === 'mc' || st.t === 'listen' || st.t === 'register') {
+      const btns = app.querySelectorAll('.opt');
+      let right;
+      if (st.t === 'register') { ok = st.options[L.sel].kind === st.answer; right = st.options.findIndex((o) => o.kind === st.answer); }
+      else { ok = st.options[L.sel] === st.item; right = st.options.indexOf(st.item); }
+      btns[L.sel].classList.remove('sel');
+      btns[L.sel].classList.add(ok ? 'right' : 'wrong');
+      if (!ok) btns[right].classList.add('right');
+      if (st.t === 'register') {
+        const p = C.cast[st.person];
+        note = st.answer === 'polite'
+          ? `${esc(p.name)} is ${esc(p.role)} — use <b>po</b>${/kayo|ninyo|inyo/.test(st.item.pair.polite) ? ' and <b>kayo / ninyo</b>' : ''}.`
+          : `${esc(p.name)} is ${esc(p.role)} — casual is natural. Po would sound too formal.`;
+      }
+      if (st.t === 'listen') note = `<b>${esc(st.item.tl)}</b> = ${esc(st.item.en)}`;
+    } else if (st.t === 'build' || st.t === 'pbuild') {
+      ok = st.accepted.includes(norm(L.built.map((i) => st.tiles[i]).join(' ')));
+      if (st.t === 'pbuild' && ok) note = 'Po in the right place! 🙏';
+    } else if (st.t === 'type') {
+      const el = document.getElementById('typein');
+      const r = gradeTyped(st.item, el.value);
+      ok = r.ok;
+      if (r.typo) note = `Watch the spelling: <b>${esc(st.item.tl)}</b>`;
+      el.blur(); el.readOnly = true;
+    }
+    answer(st, ok, note);
+  }
+  function correctAnswerOf(st) {
+    const it = st.item;
+    if ((st.t === 'mc' || st.t === 'build') && st.dir === 'tl2en') return it.en;
+    if (st.t === 'register') return it.pair[st.answer];
+    if (st.t === 'pbuild') return it.pair.polite;
+    return it.tl;
+  }
+
+  function answer(st, ok, note) {
+    L.answered = true;
+    const ex = document.getElementById('ex'); if (ex) ex.classList.add('locked');
+    if (st.item) L.res[st.item.id] = (L.res[st.item.id] !== false) && ok;
+    if (ok) { L.correct++; L.combo++; L.bestCombo = Math.max(L.bestCombo, L.combo); L.progress++; if (st.t !== 'chat') sfx.ok(); }
+    else { L.mistakes++; L.combo = 0; const again = regen(st, L.pool); if (again) L.steps.push(again); sfx.bad(); }
+    const [t, sub] = ok ? pick(PRAISE) : pick(OOPS);
+    const bar = app.querySelector('.bar-fill'); if (bar) bar.style.width = progressPct() + '%';
+    const combo = app.querySelector('.combo'); if (combo) { combo.textContent = '🔥' + L.combo; combo.classList.toggle('show', L.combo >= 3); }
+    let body = '';
+    if (!ok) {
+      const ans = correctAnswerOf(st);
+      const audioText = (st.t === 'mc' || st.t === 'build') && st.dir === 'tl2en' ? itemText(st.item) : (ans === st.item.tl ? itemText(st.item) : ans);
+      body = `<div class="fb-sub">Correct answer:</div><div class="fb-ans">${esc(ans)} ${spk(audioText, 'f', 'mini')}</div>`;
+      if (note) body += `<div class="fb-sub">${note}</div>`;
+    } else if (note) body = `<div class="fb-sub">${note}</div>`;
+    if (ok && L.combo >= 5 && L.combo % 5 === 0) body += `<div class="fb-sub">🔥 ${L.combo} in a row!</div>`;
+    document.getElementById('footer').innerHTML = `<div class="fb ${ok ? 'ok' : 'bad'} slide-up">
+      <div class="fb-row">${mascot(ok ? 'happy' : 'sad', 'fb-sun')}<div class="fb-msg"><div class="fb-title">${t} <small>${sub}</small></div>${body}</div></div>
+      <button class="btn ${ok ? 'green' : 'red'} wide" data-act="next" id="nextBtn">${ok ? 'Continue' : 'Got it'}</button>
+    </div>`;
+    if (!ok && (st.t === 'build' || st.t === 'pbuild')) app.querySelector('.answer-line')?.classList.add('shake');
+    // After a correct answer, hear the Tagalog once more.
+    if (ok && st.item && ['build', 'pbuild', 'type', 'register'].includes(st.t)) {
+      const text = st.t === 'register' ? st.item.pair[st.answer] : st.t === 'pbuild' ? st.item.pair.polite : (st.dir === 'tl2en' ? null : itemText(st.item));
+      if (text) autoplay(text);
+    }
+  }
+
+  function next() {
+    const st = L.steps[L.idx];
+    if (st.t === 'intro') L.progress++;
+    L.idx++;
+    L.answered = false; L.sel = null; L.built = []; L.mSel = null; L.matched = new Set(); L.chat = null;
+    if (L.idx >= L.steps.length) return finishSession();
+    stopVoice();
+    renderLesson();
+  }
+
+  function tapMatch(side, i) {
+    const st = L.steps[L.idx];
+    const it = (side === 'l' ? st.left : st.right)[i];
+    if (L.matched.has(it.id)) return;
+    if (side === 'l') play(itemText(it));
+    if (!L.mSel || L.mSel.side === side) { L.mSel = { side, i }; sfx.tap(); }
+    else {
+      const other = (L.mSel.side === 'l' ? st.left : st.right)[L.mSel.i];
+      if (other === it) {
+        L.matched.add(it.id); L.mSel = null; sfx.pair();
+        if (L.matched.size === st.items.length) {
+          document.getElementById('ex').innerHTML = stepHTML(st);
+          return setTimeout(() => answer(st, true, ''), 250);
+        }
+      } else {
+        L.mistakes++; L.combo = 0; L.res[it.id] = false; L.res[other.id] = false; sfx.bad();
+        const prev = L.mSel; L.mSel = null;
+        document.getElementById('ex').innerHTML = stepHTML(st);
+        const cols = app.querySelectorAll('.match .col');
+        const a = cols[prev.side === 'l' ? 0 : 1].children[prev.i], b = cols[side === 'l' ? 0 : 1].children[i];
+        [a, b].forEach((el) => el && el.classList.add('wrong', 'shake'));
+        setTimeout(() => [a, b].forEach((el) => el && el.classList.remove('wrong', 'shake')), 500);
+        return;
+      }
+    }
+    document.getElementById('ex').innerHTML = stepHTML(st);
+  }
+
+  // ---------- result ----------
+  function renderResult() {
+    const mm = Math.floor(R.secs / 60), ss = String(R.secs % 60).padStart(2, '0');
+    const title = R.mode === 'lesson' || R.mode === 'replay' ? 'Lesson complete!' : 'Practice complete!';
+    const msg = R.acc === 100 ? 'Perpekto! A perfect run.' : R.acc >= 80 ? "Ang galing mo! You're doing great." : "Kaya mo 'yan! You've got this — practice makes it stick.";
+    const nl = nextLesson();
+    app.innerHTML = `<div class="screen result" style="${R.lesson ? grad(R.lesson.chapter) : '--g1:#DFEBFA;--g2:#5A88CF'}">
+      <div class="result-body">
+                ${mascot('wow', 'result-sun')}
+        <h1>${title}</h1>
+        <p class="result-msg">${esc(msg)}</p>
+        <div class="result-stats">
+          <div class="rs"><div class="rs-h">XP</div><div class="rs-v">⚡ ${R.xp}</div></div>
+          <div class="rs"><div class="rs-h">Accuracy</div><div class="rs-v">🎯 ${R.acc}%</div></div>
+          <div class="rs"><div class="rs-h">Time</div><div class="rs-v">⏱ ${mm}:${ss}</div></div>
+        </div>
+        ${R.firstToday ? `<div class="streak-up"><span class="big-flame">🔥</span><div><b>${R.streak} day streak!</b><br><small>${R.streak === 1 ? 'Come back tomorrow to keep it going.' : 'Keep it up — see you tomorrow!'}</small></div></div>` : ''}
+        ${R.goalReached ? '<div class="streak-up"><span class="big-flame">🎉</span><div><b>Daily goal reached!</b><br><small>Salamat for showing up today.</small></div></div>' : ''}
+        ${R.learned.length ? `<div class="learned"><div class="learned-h">New words — tap to hear</div><div class="chips">${R.learned.map((i) => `<button class="chip" data-act="play" data-text="${esc(itemText(i))}" data-voice="f">${esc(i.tl)}</button>`).join('')}</div></div>` : ''}
+      </div>
+      <footer class="footer result-foot">
+        ${nl && R.mode === 'lesson' ? `<button class="btn primary wide" data-act="start" data-l="${nl.index}">Next lesson</button><button class="btn ghost wide" data-act="home">Back</button>` : '<button class="btn primary wide" data-act="home">Continue</button>'}
+      </footer>
+    </div>`;
+  }
+
+  function confetti() {
+    const cv = document.createElement('canvas');
+    cv.className = 'confetti'; document.body.appendChild(cv);
+    const dpr = window.devicePixelRatio || 1;
+    const W = cv.width = window.innerWidth * dpr, H = cv.height = window.innerHeight * dpr;
+    const g = cv.getContext('2d');
+    const colors = ['#FFD36B', '#F4A99B', '#F2B8D4', '#A9C9F2', '#A8DDB8', '#C7BDF2'];
+    const parts = Array.from({ length: 160 }, () => ({
+      x: W / 2 + (Math.random() - 0.5) * W * 0.4, y: H * 0.3, vx: (Math.random() - 0.5) * 18 * dpr, vy: (-Math.random() * 17 - 6) * dpr,
+      s: (Math.random() * 7 + 5) * dpr, r: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 0.3, c: pick(colors), round: Math.random() < 0.3
+    }));
+    const t0 = performance.now();
+    (function frame(t) {
+      g.clearRect(0, 0, W, H);
+      parts.forEach((p) => {
+        p.vy += 0.45 * dpr; p.vx *= 0.99; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+        g.save(); g.translate(p.x, p.y); g.rotate(p.r); g.fillStyle = p.c;
+        if (p.round) { g.beginPath(); g.arc(0, 0, p.s / 2.5, 0, 7); g.fill(); } else g.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2);
+        g.restore();
+      });
+      if (t - t0 < 2800) requestAnimationFrame(frame); else cv.remove();
+    })(t0);
+  }
+
+  // ---------- sheets ----------
+  function sheet(html, style = '') {
+    closeSheet();
+    const el = document.createElement('div');
+    el.className = 'sheet-backdrop';
+    el.innerHTML = `<div class="sheet" role="dialog" style="${style}"><div class="grabber"></div>${html}</div>`;
+    el.addEventListener('click', (e) => { if (e.target === el) closeSheet(); });
+    document.body.appendChild(el);
+    requestAnimationFrame(() => el.classList.add('open'));
+  }
+  function closeSheet() {
+    document.querySelectorAll('.sheet-backdrop').forEach((el) => { el.classList.remove('open'); setTimeout(() => el.remove(), 240); });
+  }
+  function lessonSheet(l) {
+    const done = isDone(l), cur = nextLesson() === l;
+    const words = l.items.filter((i) => !i.isSentence);
+    const sents = l.items.filter((i) => i.isSentence);
+    let btns;
+    if (done) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Practice again · +12 XP</button>`;
+    else if (cur) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Start lesson · +20 XP</button>`;
+    else btns = `<p class="fine center">Lessons build on each other, but you can jump ahead if you already know some Tagalog.</p>
+      <button class="btn primary wide" data-act="start" data-l="${l.index}">Jump ahead</button>`;
+    sheet(`<div class="sheet-head"><div class="sheet-emoji">${l.chapter.emoji}</div><div><div class="eyebrow">Chapter ${l.chapter.index + 1} · Lesson ${l.num}</div><h3>${esc(l.title)}</h3></div></div>
+      ${words.length ? `<div class="sheet-label">Words · tap to hear</div><div class="chips">${words.map((w) => `<button class="chip" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.tl)}</button>`).join('')}</div>` : ''}
+      ${sents.length ? `<div class="sheet-label">Phrases</div><div class="chips">${sents.slice(0, 5).map((w) => `<button class="chip soft" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.tl)}</button>`).join('')}</div>` : ''}
+      ${l.chat ? `<div class="sheet-chat">${avatar(l.chat.with, 'sm')}<span>Ends with a conversation: <b>${esc(l.chat.title)}</b></span></div>` : ''}
+      ${btns}`, grad(l.chapter));
+  }
+  function tipsSheet(title, tips, ch) {
+    sheet(`<div class="sheet-head"><div class="sheet-emoji">${ch ? ch.emoji : '🗣️'}</div><div><div class="eyebrow">Guide</div><h3>${esc(title)}</h3></div></div>
+      <div class="tips">${tips.map((t) => `<div class="tip"><b>${esc(t.h)}</b><p>${esc(t.p)}</p></div>`).join('')}</div>
+      <button class="btn primary wide" data-act="close-sheet">Got it</button>`, ch ? grad(ch) : '--g1:#DFEBFA;--g2:#5A88CF');
+  }
+  function wordSheet(it) {
+    const r = S.items[it.id];
+    const t = itemText(it);
+    sheet(`<div class="word-detail">
+        <div class="big-tl">${esc(it.tl)}</div><div class="big-en">${esc(it.en)}</div>
+        ${hasAudio(t) ? `<div class="audio-row">${spk(t, 'f', 'big')}${slowBtn(t)}</div>` : ''}
+        ${it.pair ? pairCard(it) : ''}
+        ${it.alt ? `<div class="fine">Also: ${it.alt.map(esc).join(', ')}</div>` : ''}
+        ${it.note ? `<div class="note"><span>💡</span><span>${esc(it.note)}</span></div>` : ''}
+        <div class="fine">${esc(it.lesson.chapter.title)} · ${esc(it.lesson.title)}${r ? ` · correct ${r.c}×` : ''}</div>
+      </div>
+      <button class="btn primary wide" data-act="close-sheet">Close</button>`, grad(it.lesson.chapter));
+    autoplay(t);
+  }
+  function confirmSheet(title, text, okLabel, okAct, danger) {
+    sheet(`<div class="sheet-head"><div><h3>${esc(title)}</h3></div></div><p class="sheet-p">${esc(text)}</p>
+      <button class="btn ${danger ? 'red' : 'primary'} wide" data-act="${okAct}">${esc(okLabel)}</button>
+      <button class="btn ghost wide" data-act="close-sheet">Cancel</button>`);
+  }
+
+  // ---------- backup & offline audio ----------
+  const backupCode = () => btoa(unescape(encodeURIComponent(JSON.stringify(S))));
+  function doBackup() {
+    const code = backupCode();
+    const done = () => sheet(`<div class="sheet-head"><div><h3>Backup copied</h3></div></div><p class="sheet-p">Your backup code is on the clipboard. Paste it somewhere safe (like Notes). To restore, use “Restore from backup”.</p><button class="btn primary wide" data-act="close-sheet">OK</button>`);
+    const fallback = () => sheet(`<div class="sheet-head"><div><h3>Your backup code</h3></div></div><p class="sheet-p">Select all and copy it somewhere safe:</p><textarea class="typein code" readonly>${esc(code)}</textarea><button class="btn primary wide" data-act="close-sheet">Done</button>`);
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).then(done, fallback); else fallback();
+  }
+  function restoreSheet() {
+    sheet(`<div class="sheet-head"><div><h3>Restore from backup</h3></div></div><p class="sheet-p">Paste your backup code. This replaces the progress on this device.</p>
+      <textarea id="restorein" class="typein code" placeholder="Paste code here" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea><div id="restoreErr" class="err"></div>
+      <button class="btn primary wide" data-act="do-restore">Restore</button><button class="btn ghost wide" data-act="close-sheet">Cancel</button>`);
+  }
+  function doRestore() {
+    try {
+      const data = JSON.parse(decodeURIComponent(escape(atob(document.getElementById('restorein').value.trim()))));
+      if (!data || data.v !== 2) throw new Error('bad');
+      const d = defaults();
+      S = Object.assign(d, data, { settings: Object.assign(d.settings, data.settings || {}) });
+      save(); closeSheet(); render();
+    } catch (e) { document.getElementById('restoreErr').textContent = 'That code doesn’t look right. Make sure you pasted all of it.'; }
+  }
+  async function saveAudio(btn) {
+    const ids = Array.from(new Set(Object.values(AIDX)));
+    const q = ids.slice(); let n = 0;
+    const label = btn.querySelector('span');
+    btn.disabled = true;
+    await Promise.all(Array.from({ length: 6 }, async () => {
+      while (q.length) {
+        const id = q.pop();
+        try { await fetch(`audio/${id}.mp3`); } catch (e) { /* offline */ }
+        n++; if (n % 10 === 0) label.textContent = `📥 Saving voice… ${Math.round((n / ids.length) * 100)}%`;
+      }
+    }));
+    S.audioSaved = true; save();
+    label.textContent = '📥 Voice saved for offline ✓'; btn.disabled = false;
+  }
+
+  // ---------- events ----------
+  document.addEventListener('click', (e) => {
+    unlockAudio();
+    const el = e.target.closest('[data-act]');
+    if (!el) return;
+    const act = el.dataset.act;
+    switch (act) {
+      case 'tab': tab = el.dataset.tab; view = 'home'; render(); document.getElementById('scroll')?.scrollTo(0, 0); break;
+      case 'chapter': chapterIdx = +el.dataset.c; view = 'chapter'; render(); sfx.tap(); break;
+      case 'back': view = 'home'; render(); break;
+      case 'lesson': lessonSheet(LESSONS[+el.dataset.l]); sfx.tap(); break;
+      case 'start': startSession('lesson', LESSONS[+el.dataset.l]); break;
+      case 'practice': startSession('practice'); break;
+      case 'polite': startSession('polite'); break;
+      case 'listen': startSession('listen'); break;
+      case 'tips': { const ch = CHAPTERS[+el.dataset.c]; tipsSheet(`${ch.title} — ${ch.en}`, ch.tips, ch); break; }
+      case 'guide': tipsSheet(C.guide.title, C.guide.tips); break;
+      case 'close-sheet': closeSheet(); break;
+      case 'play': e.stopPropagation(); play(el.dataset.text, el.dataset.voice || 'f', el.dataset.slow === '1'); break;
+      case 'reveal': el.querySelector('small')?.classList.toggle('blur'); break;
+      case 'quit': confirmSheet('Quit this lesson?', 'Your progress in this lesson will be lost.', 'Quit lesson', 'confirm-quit', true); break;
+      case 'confirm-quit': closeSheet(); L = null; view = lastView; render(); break;
+      case 'opt': {
+        if (!L || L.answered) return;
+        L.sel = +el.dataset.i; sfx.tap();
+        app.querySelectorAll('.opt').forEach((b, i) => b.classList.toggle('sel', i === L.sel));
+        refreshCheck();
+        const st = L.steps[L.idx];
+        if (st.t === 'register') play(st.options[L.sel].tl);
+        break;
+      }
+      case 'tile': case 'untile': {
+        if (!L || L.answered) return;
+        const st = L.steps[L.idx];
+        if (act === 'tile') L.built.push(+el.dataset.i); else L.built.splice(+el.dataset.p, 1);
+        sfx.tap();
+        document.getElementById('answer').innerHTML = buildAnswerHTML(st);
+        const bank = document.getElementById('bank'); bank.classList.remove('fresh'); bank.innerHTML = buildBankHTML(st);
+        refreshCheck();
+        break;
+      }
+      case 'mt': if (L && !L.answered) tapMatch(el.dataset.side, +el.dataset.i); break;
+      case 'choice': if (L) chooseChat(+el.dataset.i, el); break;
+      case 'check': check(); break;
+      case 'next': next(); break;
+      case 'home': view = lastView; R = null; render(); break;
+      case 'dismiss-install': S.installDismissed = true; save(); render(); break;
+      case 'pfilter': phraseFilter.all = el.dataset.all === '1'; render(); break;
+      case 'word': wordSheet(ITEMS[el.dataset.id]); break;
+      case 'goal': S.settings.goal = +el.dataset.g; save(); render(); break;
+      case 'save-audio': saveAudio(el); break;
+      case 'backup': doBackup(); break;
+      case 'restore': restoreSheet(); break;
+      case 'do-restore': doRestore(); break;
+      case 'reset': confirmSheet('Reset all progress?', 'This deletes your streak, XP and learned words on this device. It can’t be undone (unless you have a backup code).', 'Reset everything', 'confirm-reset', true); break;
+      case 'confirm-reset': S = defaults(); save(); closeSheet(); tab = 'home'; view = 'home'; render(); break;
+    }
+  });
+
+  document.addEventListener('change', (e) => {
+    const el = e.target;
+    if (el.dataset && el.dataset.set) { S.settings[el.dataset.set] = el.checked; save(); }
+  });
+
+  // Keyboard (handy on a Mac): 1–4 pick, Enter checks / continues.
+  document.addEventListener('keydown', (e) => {
+    if (view !== 'lesson' || !L || document.querySelector('.sheet-backdrop')) return;
+    if (e.target && e.target.id === 'typein') return;
+    const st = L.steps[L.idx];
+    if (e.key === 'Enter') { e.preventDefault(); if (L.answered || st.t === 'intro') next(); else check(); }
+    else if (['mc', 'listen', 'register'].includes(st.t) && !L.answered && /^[1-4]$/.test(e.key) && +e.key <= st.options.length) {
+      L.sel = +e.key - 1;
+      app.querySelectorAll('.opt').forEach((b, i) => b.classList.toggle('sel', i === L.sel));
+      refreshCheck();
+    }
+  });
+
+  // ---------- start ----------
+  document.body.insertAdjacentHTML('afterbegin', SVG_DEFS);
+  render();
+
+  if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  }
+
+  window.__tara = { get state() { return S; }, get session() { return L; }, ITEMS, LESSONS, CHAPTERS, C };
+})();
