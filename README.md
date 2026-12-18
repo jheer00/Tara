@@ -48,10 +48,12 @@ node tools/build_audio.mjs
 
 It only records new phrases and removes recordings that are no longer used.
 
+If the voice says a word wrong, add a respelling to `C.spoken` in `course.js` (for example `Oo` is recorded as "Oh-oh" so it sounds like "OH-oh"). Only the recording changes; the app still shows the normal spelling. Then run the build again.
+
 ## Publishing changes
 
-After publishing a change, bump `CACHE` in `sw.js` (for example `tara-v3`) so phones pick it up.
+Push to GitHub and the site updates within a minute. The app loads the newest version whenever it's opened with internet, so the Home Screen icon never needs to be re-added. Bump `CACHE` in `sw.js` with each release so old saved files are cleaned up.
 
 ## Progress
 
-Progress is stored on the device (localStorage). Safari and the Home Screen app keep **separate** progress, so install it first. Use **Me → Copy backup code** to move progress to another device.
+Progress is stored on the device (localStorage), including the exact step of an unfinished lesson. Safari and the Home Screen app keep **separate** progress, so install it first. Use **Me → Copy backup code** to move progress to another device.

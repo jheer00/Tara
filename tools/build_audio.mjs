@@ -24,14 +24,19 @@ vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'course.js'), 'utf8'), sandbo
 const C = sandbox.window.COURSE;
 
 fs.mkdirSync(OUT, { recursive: true });
-const jobs = C.audioJobs().map((j) => ({ ...j, id: crypto.createHash('md5').update(j.key).digest('hex').slice(0, 12) }));
+// The voice reads C.spoken(text); a fixed spelling gets its own file name, so it is recorded again.
+const jobs = C.audioJobs().map((j) => {
+  const spoken = C.spoken(j.text);
+  const id = crypto.createHash('md5').update(spoken === j.text ? j.key : j.key + '|' + spoken).digest('hex').slice(0, 12);
+  return { ...j, spoken, id };
+});
 const todo = jobs.filter((j) => !fs.existsSync(path.join(OUT, j.id + '.mp3')));
 console.log(`${jobs.length} recordings, ${todo.length} to generate`);
 
 function run(job, attempt = 1) {
   return new Promise((resolve) => {
     const file = path.join(OUT, job.id + '.mp3');
-    const args = ['--voice', VOICES[job.voice], '--text', job.text, '--write-media', file + '.tmp'];
+    const args = ['--voice', VOICES[job.voice], '--text', job.spoken, '--write-media', file + '.tmp'];
     if (job.slow) args.push(`--rate=${SLOW_RATE}`);
     const p = spawn(EDGE, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let err = '';

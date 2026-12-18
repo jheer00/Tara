@@ -973,6 +973,12 @@
   // ───────── helpers shared by the app and the audio builder ─────────
   C.clean = (t) => String(t).replace(/\s*\([^)]*\)/g, '').trim();
   C.voiceOf = (who, partner) => (who === 'me' ? (C.cast[partner] && C.cast[partner].voice === 'f' ? 'm' : 'f') : (C.cast[who] ? C.cast[who].voice : 'f'));
+  // Spellings that help the voice pronounce a word correctly. Only the recording changes, never the text shown.
+  //   Oo  → the voice says a single short "o"; "Oh-oh" gives the real "OH-oh" with the little stop in between.
+  //   Ate → on its own it is read like English "ate"; "A-te" gives "AH-teh". (In "Ate Liza" it is already fine.)
+  C.spoken = (t) => String(t)
+    .replace(/\b([Oo])o\b/g, (m, o) => (o === 'O' ? 'Oh-oh' : 'oh-oh'))
+    .replace(/^Ate([.!?]*)$/, 'A-te$1');
   C.audioKey = (voice, text, slow) => (slow ? 's|' : '') + voice + '|' + C.clean(text);
 
   // Everything that should have a voice recording.

@@ -172,6 +172,15 @@ b { font-weight: 800; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .tag { font-size: 12px; font-weight: 800; padding: 3px 9px; border-radius: 9px; background: var(--tint); color: var(--g2); }
 .tag.ok { background: var(--green-bg); color: var(--green-ink); }
+.tag.go { background: var(--g2); color: #fff; }
+.mini-bar { height: 6px; border-radius: 3px; background: var(--line2); margin-top: 8px; overflow: hidden; }
+.mini-bar i { display: block; height: 100%; border-radius: 3px; background: var(--g2); }
+.toast {
+  position: fixed; left: 50%; bottom: calc(var(--safe-b) + 96px); transform: translateX(-50%); z-index: 70;
+  background: var(--ink); color: var(--bg); font-weight: 800; font-size: 15px; padding: 12px 18px; border-radius: 16px;
+  box-shadow: var(--shadow-lg); white-space: nowrap; animation: slideUp .25s ease-out; transition: opacity .35s;
+}
+.toast.out { opacity: 0; }
 
 /* ---------- generic pages ---------- */
 .page-h { display: flex; align-items: center; justify-content: space-between; padding: calc(var(--safe-t) + 18px) 20px 4px; }

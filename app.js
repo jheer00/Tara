@@ -64,7 +64,7 @@
   function defaults() {
     return {
       v: 2, done: {}, items: {}, xp: 0, xpDays: {}, streak: 0, best: 0, lastDay: null, sessions: 0,
-      settings: { goal: 30, sound: true, autoplay: true }, installDismissed: false, audioSaved: false
+      settings: { goal: 30, sound: true, autoplay: true }, installDismissed: false, audioSaved: false, saved: {}
     };
   }
   function load() {
@@ -379,15 +379,59 @@
       .slice(0, limit).map((x) => x.it);
   }
 
+  // ---------- unfinished lessons: pick up where you left off ----------
+  // A lesson in progress is stored after every step, with words and conversations stored by reference.
+  const LESSON_BY_ID = Object.fromEntries(LESSONS.map((l) => [l.id, l]));
+  function pack(v) {
+    if (Array.isArray(v)) return v.map(pack);
+    if (v && typeof v === 'object') {
+      if (typeof v.tl === 'string' && v.lesson) return { $i: [v.lesson.id, v.lesson.items.indexOf(v)] };
+      if (Array.isArray(v.lines) && v.with) return { $c: LESSONS.find((l) => l.chat === v).id };
+      const o = {}; for (const k in v) o[k] = pack(v[k]); return o;
+    }
+    return v;
+  }
+  function unpack(v) {
+    if (Array.isArray(v)) return v.map(unpack);
+    if (v && typeof v === 'object') {
+      if (v.$i) { const l = LESSON_BY_ID[v.$i[0]], it = l && l.items[v.$i[1]]; if (!it) throw new Error('course changed'); return it; }
+      if (v.$c) { const l = LESSON_BY_ID[v.$c]; if (!l || !l.chat) throw new Error('course changed'); return l.chat; }
+      const o = {}; for (const k in v) o[k] = unpack(v[k]); return o;
+    }
+    return v;
+  }
+  function saveSession() {
+    if (!L || !L.lesson || (L.mode !== 'lesson' && L.mode !== 'replay')) return;
+    S.saved[L.lesson.id] = {
+      mode: L.mode, idx: L.idx, orig: L.orig, progress: L.progress, correct: L.correct, mistakes: L.mistakes,
+      bestCombo: L.bestCombo, res: L.res, secs: Math.round((Date.now() - L.start) / 1000), at: Date.now(),
+      steps: pack(L.steps), pool: pack(L.pool)
+    };
+    save();
+  }
+  const savedFor = (l) => { const sv = S.saved[l.id]; return sv && sv.idx < sv.steps.length ? sv : null; };
+  const savedPct = (sv) => Math.min(99, Math.round((sv.progress / sv.orig) * 100));
+  const lastSaved = () => {
+    const ids = Object.keys(S.saved).filter((id) => LESSON_BY_ID[id] && savedFor(LESSON_BY_ID[id]));
+    ids.sort((a, b) => S.saved[b].at - S.saved[a].at);
+    return ids.length ? LESSON_BY_ID[ids[0]] : null;
+  };
+
   // ---------- app state ----------
   let view = 'home', tab = 'home', chapterIdx = 0, lastView = 'home';
   let L = null, R = null;
   const phraseFilter = { q: '', all: false };
 
-  function startSession(mode, lesson) {
+  function startSession(mode, lesson, fresh) {
     if (view !== 'result') lastView = view === 'chapter' ? 'chapter' : 'home';
-    let plan;
-    if (mode === 'lesson' && !isDone(lesson)) plan = planNewLesson(lesson);
+    let plan, resumed = null;
+    if (mode === 'lesson' && lesson) {
+      const sv = savedFor(lesson);
+      if (sv && !fresh) { try { resumed = Object.assign({}, sv, { steps: unpack(sv.steps), pool: unpack(sv.pool) }); } catch (e) { resumed = null; } }
+      if (!resumed) delete S.saved[lesson.id];
+    }
+    if (resumed) { mode = resumed.mode; plan = resumed; }
+    else if (mode === 'lesson' && !isDone(lesson)) plan = planNewLesson(lesson);
     else if (mode === 'lesson') { mode = 'replay'; plan = planReview(shuffle(lesson.items).slice(0, 9), learnedItems(), lesson); }
     else if (mode === 'polite') {
       const items = reviewItems(8, (it) => it.pair);
@@ -409,6 +453,12 @@
       progress: 0, correct: 0, mistakes: 0, combo: 0, bestCombo: 0, res: {}, start: Date.now(),
       answered: false, sel: null, built: [], mSel: null, matched: new Set(), chat: null
     };
+    if (resumed) {
+      Object.assign(L, {
+        idx: resumed.idx, orig: resumed.orig, progress: resumed.progress, correct: resumed.correct, mistakes: resumed.mistakes,
+        bestCombo: resumed.bestCombo, res: resumed.res || {}, start: Date.now() - (resumed.secs || 0) * 1000
+      });
+    }
     // warm up the voice clips for this session
     const used = uniqById(plan.steps.filter((s) => s.item).map((s) => s.item));
     prefetch(used.flatMap((it) => [[itemText(it), 'f']].concat(it.pair ? [[it.pair.casual, 'f'], [it.pair.polite, 'f']] : [])));
@@ -424,7 +474,7 @@
     let xp = L.mode === 'lesson' ? 20 : 12;
     if (acc === 100) xp += 5;
     Object.entries(L.res).forEach(([id, ok]) => updateItem(id, ok));
-    if (L.mode === 'lesson' || L.mode === 'replay') S.done[L.lesson.id] = (S.done[L.lesson.id] || 0) + 1;
+    if (L.mode === 'lesson' || L.mode === 'replay') { S.done[L.lesson.id] = (S.done[L.lesson.id] || 0) + 1; delete S.saved[L.lesson.id]; }
     const goalBefore = xpToday() >= S.settings.goal;
     const firstToday = recordActivity(xp);
     R = {
@@ -482,16 +532,18 @@
   function homeTab() {
     const tod = timeOfDay();
     const greetText = tod.tl.replace('!', '');
-    const nl = nextLesson();
+    const paused = lastSaved();
+    const nl = paused || nextLesson();
     let cont;
     if (nl) {
-      const ch = nl.chapter;
+      const ch = nl.chapter, sv = paused && savedFor(paused);
       cont = `<button class="continue" style="${grad(ch)}" data-act="start" data-l="${nl.index}">
         <div class="cont-emoji">${ch.emoji}</div>
         <div class="cont-txt">
-          <div class="kicker">${S.sessions ? 'Up next' : 'Start here'} · Chapter ${ch.index + 1}, lesson ${nl.num}</div>
+          <div class="kicker">${sv ? 'Continue where you left off' : S.sessions ? 'Up next' : 'Start here'} · Chapter ${ch.index + 1}, lesson ${nl.num}</div>
           <div class="cont-title">${esc(nl.title)}</div>
           <div class="cont-sub">${esc(ch.title)} — ${esc(ch.en)}${nl.chat ? ' · 💬 conversation' : ''}</div>
+          ${sv ? `<div class="mini-bar"><i style="width:${savedPct(sv)}%"></i></div>` : ''}
         </div>
         <div class="cont-go">${ICON.play}</div>
       </button>`;
@@ -549,15 +601,15 @@
     const ch = CHAPTERS[chapterIdx];
     const nl = nextLesson();
     const rows = ch.lessons.map((l) => {
-      const done = isDone(l), cur = nl === l;
+      const sv = savedFor(l), done = isDone(l), cur = nl === l || !!sv;
       const words = l.items.filter((i) => !i.isSentence).slice(0, 4).map((i) => i.tl);
       const preview = (words.length ? words : l.items.slice(0, 2).map((i) => stripParens(i.tl))).join(' · ');
       const hasPo = l.items.some((i) => i.pair);
-      return `<li class="tl-row ${done ? 'done' : cur ? 'current' : ''}">
+      return `<li class="tl-row ${sv ? 'current' : done ? 'done' : cur ? 'current' : ''}">
         <button data-act="lesson" data-l="${l.index}">
-          <span class="tl-dot">${done ? ICON.check : cur ? ICON.play : l.num}</span>
+          <span class="tl-dot">${sv ? ICON.play : done ? ICON.check : cur ? ICON.play : l.num}</span>
           <span class="tl-body"><b>${esc(l.title)}</b><small>${esc(preview)}</small>
-            <span class="tags">${l.chat ? '<span class="tag">💬 Conversation</span>' : ''}${hasPo ? '<span class="tag">🙏 Po practice</span>' : ''}${done ? `<span class="tag ok">Done ${S.done[l.id]}×</span>` : ''}</span>
+            <span class="tags">${l.chat ? '<span class="tag">💬 Conversation</span>' : ''}${hasPo ? '<span class="tag">🙏 Po practice</span>' : ''}${sv ? `<span class="tag go">▶ ${savedPct(sv)}% done</span>` : ''}${done ? `<span class="tag ok">Done ${S.done[l.id]}×</span>` : ''}</span>
           </span>
         </button>
       </li>`;
@@ -689,6 +741,7 @@
   // ---------- lesson screen ----------
   const progressPct = () => Math.min(100, Math.round((L.progress / L.orig) * 100));
   function renderLesson() {
+    saveSession();
     const st = L.steps[L.idx];
     const ch = L.lesson ? L.lesson.chapter : (st.item ? st.item.lesson.chapter : CHAPTERS[1]);
     app.innerHTML = `<div class="screen lesson" style="${grad(ch)}">
@@ -1062,6 +1115,14 @@
     document.body.appendChild(el);
     requestAnimationFrame(() => el.classList.add('open'));
   }
+  function toast(msg) {
+    document.querySelectorAll('.toast').forEach((t) => t.remove());
+    const t = document.createElement('div');
+    t.className = 'toast'; t.textContent = msg;
+    document.body.appendChild(t);
+    setTimeout(() => t.classList.add('out'), 2200);
+    setTimeout(() => t.remove(), 2600);
+  }
   function closeSheet() {
     document.querySelectorAll('.sheet-backdrop').forEach((el) => { el.classList.remove('open'); setTimeout(() => el.remove(), 240); });
   }
@@ -1069,8 +1130,11 @@
     const done = isDone(l), cur = nextLesson() === l;
     const words = l.items.filter((i) => !i.isSentence);
     const sents = l.items.filter((i) => i.isSentence);
+    const sv = savedFor(l);
     let btns;
-    if (done) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Practice again · +12 XP</button>`;
+    if (sv) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Continue · ${savedPct(sv)}% done</button>
+      <button class="btn ghost wide" data-act="restart" data-l="${l.index}">Start over</button>`;
+    else if (done) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Practice again · +12 XP</button>`;
     else if (cur) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Start lesson · +20 XP</button>`;
     else btns = `<p class="fine center">Lessons build on each other, but you can jump ahead if you already know some Tagalog.</p>
       <button class="btn primary wide" data-act="start" data-l="${l.index}">Jump ahead</button>`;
@@ -1155,6 +1219,7 @@
       case 'back': view = 'home'; render(); break;
       case 'lesson': lessonSheet(LESSONS[+el.dataset.l]); sfx.tap(); break;
       case 'start': startSession('lesson', LESSONS[+el.dataset.l]); break;
+      case 'restart': startSession('lesson', LESSONS[+el.dataset.l], true); break;
       case 'practice': startSession('practice'); break;
       case 'polite': startSession('polite'); break;
       case 'listen': startSession('listen'); break;
@@ -1163,7 +1228,11 @@
       case 'close-sheet': closeSheet(); break;
       case 'play': e.stopPropagation(); play(el.dataset.text, el.dataset.voice || 'f', el.dataset.slow === '1'); break;
       case 'reveal': el.querySelector('small')?.classList.toggle('blur'); break;
-      case 'quit': confirmSheet('Quit this lesson?', 'Your progress in this lesson will be lost.', 'Quit lesson', 'confirm-quit', true); break;
+      case 'quit':
+        if (L && L.lesson && (L.mode === 'lesson' || L.mode === 'replay')) {
+          saveSession(); L = null; view = lastView; render(); toast('Saved — you’ll pick up right here next time');
+        } else confirmSheet('Stop practicing?', 'This practice round won’t be saved.', 'Stop', 'confirm-quit', true);
+        break;
       case 'confirm-quit': closeSheet(); L = null; view = lastView; render(); break;
       case 'opt': {
         if (!L || L.answered) return;
