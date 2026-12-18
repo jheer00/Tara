@@ -60,16 +60,17 @@
     });
   });
   const FORMAL = REG ? REG.formalPeople : [], CASUAL = REG ? REG.casualPeople : [];
+  const isFormal = (p) => ('formal' in p ? p.formal : p.elder);   // speak formally to them (po, Vi, ju…)
   const voiceOf = (who, partner) => K.voiceOf(C.cast, who, partner);
 
   // ---------- saved progress ----------
   // One record for the whole app: shared settings, plus each language's own progress in langs[id].
   // Opening or switching a language never touches another language's XP, streak, lessons, words or saved lesson.
   function langDefaults() {
-    return { done: {}, items: {}, xp: 0, xpDays: {}, streak: 0, best: 0, lastDay: null, sessions: 0, saved: {}, audioSaved: false };
+    return { done: {}, items: {}, xp: 0, xpDays: {}, streak: 0, best: 0, lastDay: null, sessions: 0, saved: {}, audioSaved: false, plan: null };
   }
   function defaults() {
-    return { v: 3, active: LANG.id, settings: { goal: 30, sound: true, autoplay: true }, installDismissed: false, langs: {} };
+    return { v: 3, active: LANG.id, settings: { goal: 30, sound: true, autoplay: true, theme: 'auto' }, installDismissed: false, langs: {} };
   }
   // Versions before December 2026 (v2) kept one course's progress at the top level. It was always Tagalog.
   function fromV2(old) {
@@ -114,11 +115,53 @@
   const xpOn = (day) => Object.values(S.langs).reduce((a, p) => a + (p.xpDays[day] || 0), 0);
   const xpToday = () => xpOn(todayKey());
   const isDone = (l) => (P.done[l.id] || 0) > 0;
-  const nextLesson = () => LESSONS.find((l) => !isDone(l)) || null;
+  const nextLesson = () => { for (const ch of plan().todo) { const l = ch.lessons.find((x) => !isDone(x)); if (l) return l; } return null; };
   const learnedItems = () => ALL.filter((it) => P.items[it.id] || isDone(it.lesson));
   const strength = (it) => (P.items[it.id] ? P.items[it.id].b : 0);
   const isDue = (it) => { const r = P.items[it.id]; return !r || r.due <= Date.now(); };
   const chapterDone = (ch) => ch.lessons.filter(isDone).length;
+
+  // ---------- your plan: level and learning goals ----------
+  // Chosen per language when you start it (and changed any time in Me). Stored as P.plan = { level: 1–4,
+  // focus: [goal ids] }. The level moves easier chapters to "what you probably know"; topic goals put the
+  // matching chapters first; "skills" and "refresh" change how lessons and reviews work. Nothing is ever hidden.
+  const LEVELS = K.LEVELS;
+  const levelOf = (ch) => ch.level || 1;
+  const hasLevel = (n) => CHAPTERS.some((ch) => levelOf(ch) === n);          // otherwise "coming soon" here
+  const hasLessonsFor = (f) => f.how || CHAPTERS.some((ch) => (ch.focus || []).includes(f.id));   // else "lessons coming soon"
+  const FOCUSES = K.FOCUSES;
+  // Plans saved by earlier versions: rename retired goal ids, drop unknown ones, keep the level in range.
+  function fixPlan(p) {
+    if (!p) return null;
+    const ids = (p.focus || []).map((f) => K.OLD_FOCUS[f] || f).filter((f) => FOCUSES.some((x) => x.id === f));
+    return { level: Math.min(4, Math.max(1, Math.round(+p.level) || 1)), focus: FOCUSES.map((f) => f.id).filter((f) => ids.includes(f)) };
+  }
+  for (const id in S.langs) if (S.langs[id].plan) S.langs[id].plan = fixPlan(S.langs[id].plan);
+  const myPlan = () => P.plan || { level: 1, focus: [] };
+  const hasFocus = (id) => myPlan().focus.includes(id);
+  // known: chapters below your level. todo: the rest, in learning order — by level, then the chapters
+  // that match your focus, then the others, each in course order.
+  function plan() {
+    const { level, focus } = myPlan();
+    const matches = (ch) => (ch.focus || []).some((f) => focus.includes(f));
+    return {
+      known: CHAPTERS.filter((ch) => levelOf(ch) < level),
+      todo: CHAPTERS.filter((ch) => levelOf(ch) >= level)
+        .sort((a, b) => (levelOf(a) - levelOf(b)) || (Number(!matches(a)) - Number(!matches(b))) || (a.index - b.index))
+    };
+  }
+
+  // ---------- light / dark ----------
+  const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+  function applyTheme() {
+    const pref = S.settings.theme;
+    const t = pref === 'light' || pref === 'dark' ? pref : (darkQuery.matches ? 'dark' : 'light');
+    document.documentElement.dataset.theme = t;
+    document.querySelectorAll('meta[name=theme-color]').forEach((m) => { m.removeAttribute('media'); m.content = t === 'dark' ? '#16141C' : '#FBF8F4'; });
+  }
+  const onSystemTheme = () => { if (S.settings.theme !== 'light' && S.settings.theme !== 'dark') applyTheme(); };
+  if (darkQuery.addEventListener) darkQuery.addEventListener('change', onSystemTheme); else darkQuery.addListener(onSystemTheme);
+  applyTheme();
 
   function recordActivity(xp) {
     const t = todayKey();
@@ -376,11 +419,12 @@
 
   function randomStep(it, pool) {
     const opts = [];
+    const more = hasFocus('skills') ? 2 : 1;   // "Improve my language skills": more typing and sentence building
     if (it.isSentence) {
-      opts.push(() => mkBuild(it, 'toTarget', pool), () => mkBuild(it, 'toEn', pool));
-      if (typeable(it)) opts.push(() => mkType(it));
+      opts.push(() => mkBuild(it, 'toEn', pool), ...Array(more).fill(() => mkBuild(it, 'toTarget', pool)));
+      if (typeable(it)) opts.push(...Array(more).fill(() => mkType(it)));
     } else {
-      opts.push(() => mkMC(it, 'toTarget', pool), () => mkMC(it, 'toEn', pool), () => mkType(it));
+      opts.push(() => mkMC(it, 'toTarget', pool), () => mkMC(it, 'toEn', pool), ...Array(more).fill(() => mkType(it)));
       if (hasAudio(itemText(it))) opts.push(() => mkListen(it, pool));
     }
     if (it.pair) opts.push(() => mkRegister(it), () => mkPBuild(it, pool));
@@ -403,8 +447,10 @@
     const words = l.items.filter((i) => !i.isSentence);
     const sents = l.items.filter((i) => i.isSentence);
     const steps = [];
+    // refresh: no new-word cards, straight to practice. skills: every sentence built both ways, two typing steps.
+    const refresh = hasFocus('refresh'), skills = hasFocus('skills');
     words.forEach((w, i) => {
-      steps.push({ t: 'intro', item: w });
+      if (!refresh) steps.push({ t: 'intro', item: w });
       steps.push(i % 2 && hasAudio(itemText(w)) ? mkListen(w, pool) : mkMC(w, 'toTarget', pool));
       if (i === 2 && words.length > 4) {
         const seen = words.slice(0, 3);
@@ -412,13 +458,14 @@
       }
     });
     sents.forEach((s) => {
-      if (words.length < 3) steps.push({ t: 'intro', item: s });
+      if (words.length < 3 && !refresh) steps.push({ t: 'intro', item: s });
       steps.push(mkBuild(s, 'toTarget', pool));
+      if (skills) steps.push(mkBuild(s, 'toEn', pool));
     });
     shuffle(l.items.filter((i) => i.pair)).slice(0, 3).forEach((it, i) => steps.push(i % 2 ? mkPBuild(it, pool) : mkRegister(it)));
     const review = sample(words, Math.min(3, words.length)).map((w, i) => {
       if (i === 0) return mkType(w);
-      if (i === 1) return mkMC(w, 'toEn', pool);
+      if (i === 1) return skills ? mkType(w) : mkMC(w, 'toEn', pool);
       return hasAudio(itemText(w)) ? mkListen(w, pool) : mkMC(w, 'toEn', pool);
     });
     steps.push(...shuffle(review));
@@ -485,7 +532,8 @@
   };
 
   // ---------- app state ----------
-  let view = 'home', tab = 'home', chapterIdx = 0, lastView = 'home';
+  let view = 'home', tab = 'home', chapterIdx = 0, lastView = 'home', showKnown = false;
+  let setupStep = 'language', draft = null;   // the language / level / focus screens
   let L = null, R = null;
   const phraseFilter = { q: '', all: false };
 
@@ -559,6 +607,7 @@
     if (view === 'lesson') renderLesson();
     else if (view === 'result') renderResult();
     else if (view === 'chapter') renderChapter();
+    else if (view === 'setup') renderSetup();
     else renderHome();
   }
 
@@ -591,6 +640,7 @@
   function statPills(light) {
     const st = streakNow();
     return `<div class="pills ${light ? 'light' : ''}">
+      ${light ? `<button class="pill flag" data-act="languages" aria-label="Languages">${MY_LANG.flag}</button>` : ''}
       <button class="pill ${st ? 'hot' : ''}" data-act="tab" data-tab="me"><span class="flame">🔥</span>${st}</button>
       <button class="pill" data-act="tab" data-tab="me">${ring(xpToday() / S.settings.goal, 22, 3.5)}${xpToday()}<small>/${S.settings.goal}</small></button>
     </div>`;
@@ -600,15 +650,19 @@
     const tod = timeOfDay();
     const paused = lastSaved();
     const nl = paused || nextLesson();
+    const due = learnedItems().filter(isDue).length;
     let cont;
-    if (nl) {
+    if (!paused && hasFocus('refresh') && due >= 5) {   // "Refresh what I already know": review before new lessons
+      cont = `<button class="continue" style="--g1:#E3F1EA;--g2:#4E9A78" data-act="practice">
+        <div class="cont-emoji">🔄</div><div class="cont-txt"><div class="kicker">Refresh first</div><div class="cont-title">Review ${due} words</div><div class="cont-sub">The ones you're most likely to forget</div></div><div class="cont-go">${ICON.play}</div></button>`;
+    } else if (nl) {
       const ch = nl.chapter, sv = paused && savedFor(paused);
       cont = `<button class="continue" style="${grad(ch)}" data-act="start" data-l="${nl.index}">
         <div class="cont-emoji">${ch.emoji}</div>
         <div class="cont-txt">
-          <div class="kicker">${sv ? 'Continue where you left off' : P.sessions ? 'Up next' : 'Start here'} · Chapter ${ch.index + 1}, lesson ${nl.num}</div>
+          <div class="kicker">${sv ? 'Continue' : P.sessions ? 'Up next' : 'Start here'}</div>
           <div class="cont-title">${esc(nl.title)}</div>
-          <div class="cont-sub">${esc(ch.title)} — ${esc(ch.en)}${nl.chat ? ' · 💬 conversation' : ''}</div>
+          <div class="cont-sub">${esc(ch.title)} · ${esc(ch.en)}</div>
           ${sv ? `<div class="mini-bar"><i style="width:${savedPct(sv)}%"></i></div>` : ''}
         </div>
         <div class="cont-go">${ICON.play}</div>
@@ -621,30 +675,23 @@
       <div><b>Put Tara! on your Home Screen</b><br>Tap ${ICON.share} <b>Share</b> → <b>Add to Home Screen</b>. It opens full screen, like a real app.</div>
       <button class="icon-btn" data-act="dismiss-install" aria-label="Dismiss">${ICON.x}</button></div>` : '';
 
-    const plan = STAGES.map((sg) => {
-      const total = sg.chapters.reduce((a, ch) => a + ch.lessons.length, 0);
-      const done = sg.chapters.reduce((a, ch) => a + chapterDone(ch), 0);
-      return `<section class="stage">
-        <div class="stage-h"><div class="stage-num">${sg.index + 1}</div><div><div class="stage-kicker">Stage ${sg.index + 1} · ${done}/${total} lessons</div>
-          <h2>${esc(sg.title)} <span>${esc(sg.en)}</span></h2><p>${esc(sg.about)}</p></div></div>
-        <div class="ch-list">${sg.chapters.map(chapterCard).join('')}</div>
-      </section>`;
-    }).join('');
-
+    const { known, todo } = plan();
+    const focusIcons = FOCUSES.filter((f) => hasFocus(f.id)).map((f) => f.emoji).join('') || '🎯';
     return `<header class="hero" style="--g1:${tod.g[0]};--g2:${tod.g[1]}">
         <div class="hero-top"><div class="brand">Tara!</div>${statPills(true)}</div>
         <div class="hero-greet">
           <button class="greet" data-act="play" data-text="${esc(tod.text)}" data-voice="f">${esc(tod.text)}!${hasAudio(tod.text) ? ' <span class="greet-spk">🔊</span>' : ''}</button>
-          <p>${esc(tod.en)}! Ready for some ${esc(LANG.name)}?</p>
+          <p>${esc(tod.en)}!</p>
         </div>
         ${mascot('happy', 'hero-sun')}
       </header>
       <div class="home-body">
         ${cont}
         ${install}
-        <div class="section-h"><h3>Your learning plan</h3><span>${LESSONS.filter(isDone).length}/${LESSONS.length} lessons</span></div>
-        ${plan}
-        <p class="fine center">${ALL.length} words & phrases · ${LESSONS.filter((l) => l.chat).length} conversations · ${esc(LANG.tts.short)}</p>
+        <div class="section-h"><h3>Your plan</h3><button class="plan-chip" data-act="edit-plan">${focusIcons}<span>Edit</span></button></div>
+        <div class="ch-list">${todo.map(chapterCard).join('')}</div>
+        ${known.length ? `<button class="known-toggle" data-act="toggle-known">${showKnown ? 'Hide' : 'Show'} what you probably know <small>${known.length}</small></button>
+          ${showKnown ? `<div class="ch-list known">${known.map(chapterCard).join('')}</div>` : ''}` : ''}
       </div>`;
   }
 
@@ -652,10 +699,9 @@
     const done = chapterDone(ch), total = ch.lessons.length;
     const nl = nextLesson();
     const state = done === total ? 'done' : (nl && nl.chapter === ch) || done > 0 ? 'active' : 'idle';
-    return `<button class="ch-card ${state}" style="${grad(ch)}" data-act="chapter" data-c="${ch.index}">
+    return `<button class="ch-card ${state} ${nl && nl.chapter === ch ? 'now' : ''}" style="${grad(ch)}" data-act="chapter" data-c="${ch.index}">
       <div class="ch-icon">${ch.emoji}</div>
       <div class="ch-txt">
-        <div class="ch-kicker">Chapter ${ch.index + 1}${state === 'done' ? ' · ✓ done' : state === 'active' ? ' · in progress' : ''}</div>
         <div class="ch-title">${esc(ch.title)}</div>
         <div class="ch-en">${esc(ch.en)}</div>
       </div>
@@ -686,7 +732,6 @@
           <div class="ch-hero-top"><button class="icon-btn light" data-act="back" aria-label="Back">${ICON.back}</button>
             <button class="glass-btn" data-act="tips" data-c="${ch.index}">📖 Tips</button></div>
           <div class="ch-hero-emoji">${ch.emoji}</div>
-          <div class="kicker">Stage ${ch.stage.index + 1} · Chapter ${ch.index + 1}</div>
           <h1>${esc(ch.title)}</h1>
           <p class="ch-hero-en">${esc(ch.en)}</p>
           <div class="goal glass">🎯 <span><b>Goal:</b> ${esc(ch.goal)}</span></div>
@@ -774,8 +819,15 @@
     const vals = days.map((d) => xpOn(todayKey(d)));
     const max = Math.max(S.settings.goal, ...vals);
     const audioFiles = new Set(Object.values(AIDX)).size;
+    const lv = LEVELS[myPlan().level - 1];
     return `<div class="page-h"><h1>Profile</h1></div>
       <div class="pad">
+        <div class="card list">
+          <div class="course-row"><span class="course-flag">${MY_LANG.flag}</span><div><b>${esc(LANG.name)}</b><small>${esc(lv.title)}</small></div></div>
+          ${P.plan && P.plan.focus.length ? `<div class="focus-chips">${FOCUSES.filter((f) => hasFocus(f.id)).map((f) => `<span class="tag">${f.emoji} ${esc(f.title)}</span>`).join('')}</div>` : ''}
+          <button class="set-row" data-act="edit-plan"><span>🎯 Level & learning goals</span><span class="chev">›</span></button>
+          <button class="set-row" data-act="languages"><span>🌍 Languages</span><span class="chev">›</span></button>
+        </div>
         <div class="grid2">
           <div class="card mini"><div class="mini-num">🔥 ${streakNow()}</div><div class="mini-lbl">day streak · best ${P.best}</div></div>
           <div class="card mini"><div class="mini-num">⚡ ${P.xp}</div><div class="mini-lbl">total XP</div></div>
@@ -791,6 +843,11 @@
           <div class="card-h">Daily goal</div>
           <div class="chips-row">${[15, 30, 50, 80].map((g) => `<button class="chip-btn ${S.settings.goal === g ? 'on' : ''}" data-act="goal" data-g="${g}">${g} XP<br><small>${{ 15: 'Casual', 30: 'Regular', 50: 'Serious', 80: 'Intense' }[g]}</small></button>`).join('')}</div>
         </div>
+        <div class="card">
+          <div class="card-h">Appearance</div>
+          <div class="seg">${[['auto', 'Auto'], ['light', '☀️ Light'], ['dark', '🌙 Dark']].map(([k, label]) => `<button class="${(S.settings.theme || 'auto') === k ? 'on' : ''}" data-act="theme" data-t="${k}">${label}</button>`).join('')}</div>
+          ${(S.settings.theme || 'auto') === 'auto' ? '<p class="fine">Auto follows your iPhone’s light or dark setting.</p>' : ''}
+        </div>
         <div class="card list">
           <label class="set-row"><span>🔊 Play voice automatically</span><input type="checkbox" class="switch" data-set="autoplay" ${S.settings.autoplay ? 'checked' : ''}></label>
           <label class="set-row"><span>🎵 Sound effects</span><input type="checkbox" class="switch" data-set="sound" ${S.settings.sound ? 'checked' : ''}></label>
@@ -802,8 +859,59 @@
           <button class="set-row" data-act="restore"><span>Restore from backup</span><span class="chev">›</span></button>
           <button class="set-row danger" data-act="reset"><span>Reset ${esc(LANG.name)} progress</span><span class="chev">›</span></button>
         </div>
-        <p class="fine center">Tara! · ${STAGES.length} stages · ${CHAPTERS.length} chapters · ${LESSONS.length} lessons<br>Voices: ${esc(LANG.tts.credit)}</p>
+        <p class="fine center">Tara! · ${CHAPTERS.length} chapters · ${LESSONS.length} lessons<br>Voices: ${esc(LANG.tts.credit)}</p>
       </div>`;
+  }
+
+  // ---------- setup: language → level → learning goals ----------
+  const MY_LANG = T.languages.find((l) => l.id === LANG.id) || { flag: '🏳️', name: LANG.name };
+  const SETUP_STEPS = ['language', 'level', 'focus'];
+  function openSetup(step) {
+    setupStep = step;
+    draft = { level: myPlan().level, focus: myPlan().focus.slice() };
+    view = 'setup'; closeSheet(); render();
+  }
+  const doneLabel = () => (!draft.focus.length ? 'Continue without a goal' : P.plan ? 'Update my plan' : 'Build my plan');
+  function renderSetup() {
+    const first = !P.plan;   // the first time there is no way out until the plan is made
+    const at = SETUP_STEPS.indexOf(setupStep);
+    const left = at > 0 ? `<button class="icon-btn" data-act="setup-back" aria-label="Back">${ICON.back}</button>`
+      : first ? '<span class="icon-btn"></span>' : `<button class="icon-btn" data-act="setup-close" aria-label="Close">${ICON.x}</button>`;
+    const right = !first && at > 0 ? `<button class="icon-btn" data-act="setup-close" aria-label="Close">${ICON.x}</button>` : '<span class="icon-btn"></span>';
+    let body = '', foot = '';
+    if (setupStep === 'language') {
+      body = `${mascot('happy', 'setup-sun')}<h1 class="setup-h center">Which language do you want to learn?</h1>
+        <div class="opt-list">${T.languages.filter((l) => l.status !== 'hidden' || l.id === LANG.id).map((l) => {
+          const soon = l.status === 'soon', cur = l.id === LANG.id, p = S.langs[l.id];
+          const sub = soon ? 'Coming soon'
+            : cur && P.plan ? `${LESSONS.filter(isDone).length}/${LESSONS.length} lessons · ${LEVELS[myPlan().level - 1].title}`
+            : p && p.plan ? `${p.xp} XP` : esc(l.native || '');
+          return `<button class="opt-card ${soon ? 'off' : ''} ${cur && P.plan ? 'on' : ''}" data-act="${soon ? 'noop' : 'pick-lang'}" data-id="${l.id}">
+            <span class="opt-emoji">${l.flag}</span><span class="opt-txt"><b>${esc(l.name)}</b><small>${sub}</small></span>
+            ${soon ? '<span class="tag soon">Soon</span>' : '<span class="chev">›</span>'}</button>`;
+        }).join('')}</div>`;
+    } else if (setupStep === 'level') {
+      body = `<h1 class="setup-h">Where are you starting with ${esc(LANG.name)}?</h1>
+        <p class="setup-p">Choose the option that best describes your current knowledge.</p>
+        <div class="opt-list">${LEVELS.map((lv) => {
+          const ok = hasLevel(lv.n);
+          return `<button class="opt-card ${ok ? '' : 'off'} ${ok && draft.level === lv.n ? 'on' : ''}" data-act="${ok ? 'pick-level' : 'noop'}" data-n="${lv.n}" aria-pressed="${ok && draft.level === lv.n}">
+            <span class="opt-num">0${lv.n}</span><span class="opt-txt"><b>${esc(lv.title)}</b><small>${esc(lv.sub)}</small>${ok ? '' : `<em>Coming soon for ${esc(LANG.name)}</em>`}</span>
+            ${ok ? `<span class="opt-check">${ICON.check}</span>` : '<span class="tag soon">Soon</span>'}</button>`;
+        }).join('')}</div>`;
+      foot = `<footer class="footer"><button class="btn primary wide" data-act="setup-next">Continue</button></footer>`;
+    } else {
+      body = `<h1 class="setup-h">What would you like to learn the language for?</h1>
+        <p class="setup-p">Choose all that apply. We'll tailor your learning experience around your goals.</p>
+        <div class="opt-list">${FOCUSES.map((f) => `<button class="opt-card multi ${draft.focus.includes(f.id) ? 'on' : ''}" data-act="pick-focus" data-id="${f.id}" aria-pressed="${draft.focus.includes(f.id)}">
+          <span class="opt-emoji">${f.emoji}</span><span class="opt-txt"><b>${esc(f.title)}</b><small>${esc(f.sub)}</small>${hasLessonsFor(f) ? '' : `<em>Lessons coming soon for ${esc(LANG.name)}</em>`}</span>
+          <span class="opt-check">${ICON.check}</span></button>`).join('')}</div>`;
+      foot = `<footer class="footer"><button class="btn primary wide" id="setupDone" data-act="setup-done">${doneLabel()}</button></footer>`;
+    }
+    app.innerHTML = `<div class="screen setup">
+      <header class="setup-top">${left}<div class="setup-dots">${SETUP_STEPS.map((x, i) => `<i class="${i <= at ? 'on' : ''}"></i>`).join('')}</div>${right}</header>
+      <main class="scroll"><div class="setup-body pop-in">${body}</div></main>${foot}
+    </div>`;
   }
 
   // ---------- lesson screen ----------
@@ -889,7 +997,7 @@
         const p = C.cast[st.chat.with];
         return `<div class="chat">
           <div class="chat-head">${avatar(st.chat.with, 'lg')}<div><div class="chat-title">${esc(st.chat.title)}</div><div class="person-role">${esc(p.name)} · ${esc(p.role)}</div>
-            ${REG ? `<div class="chat-badge ${p.elder ? 'po' : 'casual'}">${esc(p.elder ? REG.politeBadge : REG.casualBadge)}</div>` : ''}</div></div>
+            ${REG ? `<div class="chat-badge ${isFormal(p) ? 'po' : 'casual'}">${esc(isFormal(p) ? REG.politeBadge : REG.casualBadge)}</div>` : ''}</div></div>
           <div class="chat-log" id="chatlog"></div>
           <div class="chat-choices" id="choices"></div>
         </div>`;
@@ -1201,10 +1309,10 @@
     if (sv) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Continue · ${savedPct(sv)}% done</button>
       <button class="btn ghost wide" data-act="restart" data-l="${l.index}">Start over</button>`;
     else if (done) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Practice again · +12 XP</button>`;
-    else if (cur) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Start lesson · +20 XP</button>`;
+    else if (cur || levelOf(l.chapter) < myPlan().level) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Start lesson · +20 XP</button>`;
     else btns = `<p class="fine center">Lessons build on each other, but you can jump ahead if you already know some ${esc(LANG.name)}.</p>
       <button class="btn primary wide" data-act="start" data-l="${l.index}">Jump ahead</button>`;
-    sheet(`<div class="sheet-head"><div class="sheet-emoji">${l.chapter.emoji}</div><div><div class="eyebrow">Chapter ${l.chapter.index + 1} · Lesson ${l.num}</div><h3>${esc(l.title)}</h3></div></div>
+    sheet(`<div class="sheet-head"><div class="sheet-emoji">${l.chapter.emoji}</div><div><div class="eyebrow">${esc(l.chapter.title)} · Lesson ${l.num}</div><h3>${esc(l.title)}</h3></div></div>
       ${words.length ? `<div class="sheet-label">Words · tap to hear</div><div class="chips">${words.map((w) => `<button class="chip" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.target)}</button>`).join('')}</div>` : ''}
       ${sents.length ? `<div class="sheet-label">Phrases</div><div class="chips">${sents.slice(0, 5).map((w) => `<button class="chip soft" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.target)}</button>`).join('')}</div>` : ''}
       ${l.chat ? `<div class="sheet-chat">${avatar(l.chat.with, 'sm')}<span>Ends with a conversation: <b>${esc(l.chat.title)}</b></span></div>` : ''}
@@ -1335,7 +1443,35 @@
       case 'restore': restoreSheet(); break;
       case 'do-restore': doRestore(); break;
       case 'reset': confirmSheet(`Reset ${LANG.name} progress?`, `This deletes your ${LANG.name} streak, XP and learned words on this device. It can’t be undone (unless you have a backup code).`, 'Reset', 'confirm-reset', true); break;
-      case 'confirm-reset': S.langs[LANG.id] = langDefaults(); openLang(); save(); closeSheet(); tab = 'home'; view = 'home'; render(); break;
+      case 'confirm-reset': S.langs[LANG.id] = langDefaults(); openLang(); save(); closeSheet(); tab = 'home'; openSetup('level'); break;
+      case 'theme': S.settings.theme = el.dataset.t; save(); applyTheme(); render(); break;
+      case 'languages': openSetup('language'); break;
+      case 'edit-plan': openSetup('level'); break;
+      case 'toggle-known': showKnown = !showKnown; render(); break;
+      case 'setup-back': setupStep = SETUP_STEPS[Math.max(0, SETUP_STEPS.indexOf(setupStep) - 1)]; render(); break;
+      case 'setup-close': if (P.plan) { view = 'home'; render(); } break;
+      case 'pick-lang':
+        if (el.dataset.id === LANG.id) { setupStep = 'level'; render(); }
+        else { S.active = el.dataset.id; save(); try { sessionStorage.setItem('tara-picked', '1'); } catch (e) { /* blocked */ } location.href = location.pathname; }
+        break;
+      case 'pick-level':
+        draft.level = +el.dataset.n; sfx.tap();
+        app.querySelectorAll('[data-act=pick-level]').forEach((b) => { const on = b === el; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+        break;
+      case 'setup-next': if (!hasLevel(draft.level)) draft.level = LEVELS.find((lv) => hasLevel(lv.n)).n; setupStep = 'focus'; render(); break;
+      case 'pick-focus': {
+        const id = el.dataset.id, i = draft.focus.indexOf(id);
+        if (i < 0) draft.focus.push(id); else draft.focus.splice(i, 1);
+        el.classList.toggle('on', i < 0); el.setAttribute('aria-pressed', i < 0); sfx.tap();
+        document.getElementById('setupDone').textContent = doneLabel();
+        break;
+      }
+      case 'setup-done':
+        P.plan = fixPlan({ level: draft.level, focus: draft.focus });
+        save(); view = 'home'; tab = 'home'; showKnown = false; render();
+        document.getElementById('scroll')?.scrollTo(0, 0);
+        sfx.win(); confetti(); toast(P.plan.focus.length ? 'Your plan is ready ✨' : 'All set ✨ Add goals any time in Me');
+        break;
     }
   });
 
@@ -1359,7 +1495,11 @@
 
   // ---------- start ----------
   document.body.insertAdjacentHTML('afterbegin', SVG_DEFS);
-  render();
+  document.title = `Tara! Learn ${LANG.name}`;
+  // A new language goes straight to its level step when it was just picked, or when another language is set up already.
+  let picked = false;
+  try { picked = !!sessionStorage.getItem('tara-picked'); sessionStorage.removeItem('tara-picked'); } catch (e) { /* blocked */ }
+  if (P.plan) render(); else openSetup(picked || Object.keys(S.langs).some((id) => S.langs[id].plan) ? 'level' : 'language');
 
   if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

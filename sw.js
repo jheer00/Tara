@@ -4,7 +4,7 @@
    - Voice recordings never change (a new recording gets a new file name), so they come from the saved copy first.
    Bump CACHE when releasing so old files are cleaned up. A language's files are saved the first time it is opened;
    Tagalog's are saved straight away. */
-const CACHE = 'tara-v5';
+const CACHE = 'tara-v6';
 const ASSETS = [
   './', './index.html', './styles.css', './boot.js', './app.js', './manifest.webmanifest',
   './languages/registry.js', './languages/kit.js',

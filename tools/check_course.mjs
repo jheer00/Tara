@@ -40,7 +40,7 @@ if (!registry || !registry.some((r) => r.id === id)) err(`languages/registry.js 
 else {
   const r = registry.find((x) => x.id === id);
   ['name', 'flag', 'status'].forEach((k) => { if (!str(r[k])) err(`registry.js: "${id}" is missing ${k}`); });
-  if (!['available', 'hidden'].includes(r.status)) err(`registry.js: status must be 'available' or 'hidden'`);
+  if (!['available', 'soon', 'hidden'].includes(r.status)) err(`registry.js: status must be 'available', 'soon' or 'hidden'`);
 }
 
 // ---------- course.js ----------
@@ -79,6 +79,10 @@ const once = (kind, v, where) => { if (!str(v)) err(`${where}: missing id`); els
     if (!Array.isArray(ch.c) || ch.c.length !== 2 || !ch.c.every((x) => HEX.test(x))) err(`${at}: c must be two colours like ['#FFE9D6', '#E0855A']`);
     if (!Array.isArray(ch.tips) || !ch.tips.length || !ch.tips.every((t) => str(t.h) && str(t.p))) err(`${at}: tips need h and p`);
     if (!(ch.lessons || []).length) err(`${at}: no lessons`);
+    if (!kit.LEVELS.some((lv) => lv.n === ch.level)) err(`${at}: level must be 1, 2, 3 or 4`);
+    const topics = kit.FOCUSES.filter((f) => !f.how).map((f) => f.id);
+    if (!Array.isArray(ch.focus) || !ch.focus.length) warn(`${at}: no focus areas, so no focus choice puts it first`);
+    else ch.focus.forEach((f) => { if (!topics.includes(f)) err(`${at}: unknown focus "${f}" (use ${topics.join(', ')})`); });
     (ch.lessons || []).forEach((l) => {
       const la = `lesson ${l.id}`;
       once('lesson', l.id, la);
@@ -137,6 +141,9 @@ else {
   const extra = fs.readdirSync(audioDir).filter((f) => f.endsWith('.mp3') && !used.has(f.slice(0, -4)));
   if (extra.length) warn(`${extra.length} audio files are no longer used — the next build removes them`);
 }
+
+// levels: a learner must be able to start somewhere
+if (!(C.stages || []).some((sg) => sg.chapters.some((ch) => ch.level === 1))) err('no chapter has level 1, so beginners have nowhere to start');
 
 report();
 

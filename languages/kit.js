@@ -16,10 +16,34 @@
   kit.you = (target, en, ...wrong) => ({ me: true, target, en, wrong: wrong.map(([t, e, why]) => ({ target: t, en: e, why })) });
   kit.chat = (partner, title, lines) => ({ with: partner, title, lines });
 
+  // ---------- levels and learning goals ----------
+  // The same in every language. A learner's plan stores the level number (1–4) and goal ids, never the text.
+  // Each chapter in a course says its `level` and the goals it serves (`focus`). A level with no chapters
+  // shows as "coming soon" for that language.
+  kit.LEVELS = [
+    { n: 1, title: "I'm completely new", sub: "I don't know the language yet." },
+    { n: 2, title: 'I know a few basics', sub: 'I know some words and simple phrases.' },
+    { n: 3, title: 'I can have simple conversations', sub: 'I can talk about familiar topics, but I still struggle.' },
+    { n: 4, title: 'I can hold a conversation', sub: 'I can communicate in most everyday situations.' }
+  ];
+  // Topic goals put the chapters tagged with them first. `how` goals change how learning works instead,
+  // so they apply to every course without tags.
+  kit.FOCUSES = [
+    { id: 'family', emoji: '❤️', title: 'Family & relationships', sub: 'Connect with family, relatives, partners and friends.' },
+    { id: 'everyday', emoji: '💬', title: 'Everyday life', sub: 'Chat, make friends, run errands and handle daily situations.' },
+    { id: 'travel', emoji: '✈️', title: 'Travel & holidays', sub: 'Get around, ask questions, book places and communicate abroad.' },
+    { id: 'food', emoji: '🍽️', title: 'Food & culture', sub: 'Order food, understand traditions and enjoy social gatherings.' },
+    { id: 'work', emoji: '💼', title: 'Work & career', sub: 'Communicate with colleagues, customers and professional contacts.' },
+    { id: 'skills', emoji: '📚', title: 'Improve my language skills', sub: 'Build vocabulary, grammar and confidence across different situations.', how: true },
+    { id: 'refresh', emoji: '🔄', title: 'Refresh what I already know', sub: 'Revisit forgotten words, phrases and grammar.', how: true }
+  ];
+  // Goal ids used by earlier versions of Tara, and what they became ('listening' was dropped).
+  kit.OLD_FOCUS = { local: 'everyday' };
+
   // ---------- comparing text ----------
   // Ignores case, accents and punctuation; works for every alphabet. Used for checking answers and for item ids.
   kit.norm = (s) => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-    .replace(/[-–—]/g, ' ').replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim();
+    .replace(/đ/g, 'd').replace(/[-–—]/g, ' ').replace(/[^\p{L}\p{N} ]/gu, '').replace(/\s+/g, ' ').trim();   // đ has no accent to strip
   // Progress is stored under this id, so changing an item's text starts that item afresh.
   kit.itemId = (item) => kit.norm(item.target).replace(/ /g, '-');
 

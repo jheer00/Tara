@@ -3,6 +3,9 @@
 
   Structure:  stages → chapters → lessons → items (+ an optional conversation per lesson)
 
+  Each chapter has a level (1–4) and the learning goals it serves (focus), used to build each learner's plan;
+  see LEVELS and FOCUSES in kit.js.
+
   w(tagalog, english, extras)  a word or short phrase: new-word card, multiple choice, listening, matching, typing
   s(tagalog, english, extras)  a sentence: word-tile building (both directions)
   extras:
@@ -34,7 +37,9 @@
     bea:   { name: 'Bea',       role: 'your younger cousin',   emoji: '👧🏽', voice: 'f', elder: false },
     rosa:  { name: 'Aling Rosa', role: 'fruit vendor',         emoji: '👩🏽‍🌾', voice: 'f', elder: true },
     kuya:  { name: 'Kuya Jun',  role: 'jeepney driver',        emoji: '🧔🏽', voice: 'm', elder: true },
-    ate:   { name: 'Ate Liza',  role: 'restaurant server',     emoji: '👩🏽‍🍳', voice: 'f', elder: true }
+    ate:   { name: 'Ate Liza',  role: 'restaurant server',     emoji: '👩🏽‍🍳', voice: 'f', elder: true },
+    ana:   { name: "Ma'am Ana", role: 'your boss',             emoji: '👩🏽‍💼', voice: 'f', elder: true },
+    paolo: { name: 'Paolo',     role: 'your co-worker',        emoji: '🧑🏽‍💻', voice: 'm', elder: false }
   };
 
   C.guide = {
@@ -57,6 +62,7 @@
       chapters: [
         {
           id: 'greet', title: 'Kumusta!', en: 'Greetings', emoji: '👋', c: ['#FFE9D6', '#E0855A'],
+          level: 1, focus: ['everyday', 'family', 'travel'],
           goal: 'Greet anyone, any time of day, and say goodbye.',
           tips: [
             { h: 'Kumusta = hi + how are you', p: 'Kumusta works as "hello" and as "how are you?". People reply "Mabuti naman" (I\'m good) or "Okay lang" (I\'m okay).' },
@@ -130,6 +136,7 @@
 
         {
           id: 'respect', title: 'Po at Opo', en: 'Showing respect', emoji: '🙏', c: ['#F5E3F0', '#B06C9F'],
+          level: 1, focus: ['family'],
           goal: 'Talk to elders respectfully — like a true apo (grandchild).',
           tips: [
             { h: 'Who gets po?', p: 'Anyone older than you: parents, Lolo and Lola, Titos and Titas, older strangers, shopkeepers, drivers, people in authority. Not needed with friends, cousins your age, or younger people.' },
@@ -203,6 +210,7 @@
 
         {
           id: 'me', title: 'Ako Ito', en: 'About me', emoji: '🙋', c: ['#DFEBFA', '#5A88CF'],
+          level: 1, focus: ['family', 'everyday'],
           goal: 'Introduce yourself and tell people you are half Filipino.',
           tips: [
             { h: 'Si = marker for names', p: 'Put "si" before a person\'s name: "Ako si Ana" = I am Ana. "Nasaan si Lola?" = Where is Grandma?' },
@@ -276,6 +284,7 @@
 
         {
           id: 'family', title: 'Pamilya', en: 'Family', emoji: '👨‍👩‍👧‍👦', c: ['#FBE3E0', '#D16E68'],
+          level: 1, focus: ['family'],
           goal: 'Talk about your family and call every relative the right name.',
           tips: [
             { h: 'ko = my, mo = your', p: 'They come after the word: "nanay ko" = my mother, "lola mo" = your grandmother.' },
@@ -351,6 +360,7 @@
       chapters: [
         {
           id: 'meal', title: 'Kainan', en: 'Eating together', emoji: '🍚', c: ['#FFF1CF', '#B97C22'],
+          level: 2, focus: ['family', 'food'],
           goal: 'Join a Filipino family meal — and refuse seconds politely.',
           tips: [
             { h: '"Kumain ka na?"', p: 'Asking if someone has eaten is how Filipinos show they care — it\'s practically "how are you?". Expect to hear it a lot, and to be fed!' },
@@ -412,6 +422,7 @@
 
         {
           id: 'feel', title: 'Damdamin', en: 'Feelings & reactions', emoji: '😊', c: ['#DFF2E5', '#4A9A68'],
+          level: 2, focus: ['everyday', 'family'],
           goal: 'Say how you feel and react like a local.',
           tips: [
             { h: 'Ang + adjective = "so…!"', p: '"Ang ganda!" = So beautiful! "Ang init!" = So hot! "Ang galing!" = So great! Use it for everything.' },
@@ -456,6 +467,7 @@
 
         {
           id: 'little', title: 'Maliliit na Salita', en: 'The little words', emoji: '✨', c: ['#E9E4FA', '#7F6DCB'],
+          level: 2, focus: ['everyday'],
           goal: 'Sound natural with na, pa, lang, naman, ba and kasi.',
           tips: [
             { h: 'na = already / now', p: '"Busog na ako" = I\'m full already. "Tara na!" = Let\'s go now!' },
@@ -515,6 +527,7 @@
 
         {
           id: 'ask', title: 'Mga Tanong', en: 'Questions', emoji: '❓', c: ['#DAF0F2', '#3C95A3'],
+          level: 2, focus: ['everyday', 'travel'],
           goal: 'Ask who, what, where, when, why and how.',
           tips: [
             { h: '"Saan ka pupunta?"', p: 'People ask "Where are you going?" as a greeting. You don\'t have to give a real answer — "Diyan lang" (just around) is perfect.' },
@@ -556,6 +569,7 @@
 
         {
           id: 'time', title: 'Oras at Araw', en: 'Time & daily life', emoji: '🕐', c: ['#FDEDD8', '#C47A30'],
+          level: 2, focus: ['everyday'],
           goal: 'Talk about today, tomorrow and your daily routine.',
           tips: [
             { h: 'Filipino time', p: '"Mamaya" (later) can mean in five minutes or in five hours. Bukas (tomorrow) is a little more reliable!' },
@@ -603,6 +617,7 @@
       chapters: [
         {
           id: 'party', title: 'Handaan', en: 'Family party', emoji: '🎉', c: ['#FCE4E8', '#CF667D'],
+          level: 2, focus: ['family', 'food'],
           goal: 'Enjoy a family gathering — from "Mano po" to goodbye.',
           tips: [
             { h: 'Pasalubong', p: 'Bring a small gift from your trip (pasalubong) — chocolates are a classic. Hand it over with "Para sa inyo po ito".' },
@@ -671,6 +686,7 @@
 
         {
           id: 'call', title: 'Tawag at Text', en: 'Calls & texts', emoji: '📱', c: ['#DEEFFA', '#4A93C8'],
+          level: 2, focus: ['family', 'everyday'],
           goal: 'Video-call Lola and text your cousins.',
           tips: [
             { h: 'Answering elders', p: 'Pick up with "Hello po?" when an elder calls.' },
@@ -717,6 +733,7 @@
 
         {
           id: 'local', title: 'Taglish at Slang', en: 'Sound like a local', emoji: '😎', c: ['#EDE4F7', '#8B67BC'],
+          level: 2, focus: ['everyday', 'family'],
           goal: 'Understand the everyday expressions and slang Filipinos use.',
           tips: [
             { h: 'Taglish is normal', p: 'Mixing English and Tagalog in one sentence is how most people talk, especially in cities. Fill gaps with English words — that\'s natural, not cheating.' },
@@ -755,6 +772,56 @@
               ])
             }
           ]
+        },
+
+        {
+          id: 'work', title: 'Sa Trabaho', en: 'At work', emoji: '💼', c: ['#E4E9F2', '#5C7093'],
+          level: 2, focus: ['work'],
+          goal: 'Chat with co-workers and talk politely with your boss.',
+          tips: [
+            { h: 'English at work', p: 'In Filipino offices, work words are usually English: meeting, report, deadline, email. Tagalog around them — "May meeting tayo mamaya" — is completely normal.' },
+            { h: "Sir and Ma'am", p: 'Bosses, clients and customers are "Sir" or "Ma\'am", usually with po: "Opo, Ma\'am." Co-workers your age just get their name.' }
+          ],
+          lessons: [
+            {
+              id: 'work1', title: 'At the office',
+              items: [
+                w('Katrabaho', 'Co-worker', { note: 'Ka- + trabaho (work): someone you work with.' }),
+                w('Opisina', 'Office'),
+                w('Amo', 'Boss', { note: 'In offices most people simply say "boss", or Sir and Ma\'am.' }),
+                w('Kliyente', 'Client', { alt: ['Client'] }),
+                w('Sweldo', 'Salary / pay', { alt: ['Suweldo'], note: 'From Spanish "sueldo".' }),
+                s('Saan ka nagtatrabaho?', 'Where do you work?', { polite: 'Saan po kayo nagtatrabaho?' }),
+                s('Nagtatrabaho ako sa opisina.', 'I work in an office.'),
+                s('Busy ako ngayon.', "I'm busy right now.", { polite: 'Busy po ako ngayon.' })
+              ],
+              chat: chat('paolo', 'First day at work', [
+                say('paolo', 'Uy! Bago ka dito?', 'Hey! Are you new here?'),
+                you('Oo, unang araw ko ngayon.', "Yes, it's my first day today.", ['Opo, salamat po.', 'Yes, thank you (respectful).', 'Paolo is a co-worker your age — no po needed.']),
+                say('paolo', 'Welcome! Ako si Paolo. Katrabaho mo ako.', "Welcome! I'm Paolo. We work together."),
+                you('Salamat! Nasaan ang opisina ni boss?', "Thanks! Where's the boss's office?", ['Ingat ka!', 'Take care!', "You just met — that's a goodbye."]),
+                say('paolo', "Doon, sa kanan. Si Ma'am Ana ang amo natin.", "Over there, on the right. Ma'am Ana is our boss.")
+              ])
+            },
+            {
+              id: 'work2', title: 'Talking to the boss',
+              items: [
+                w("Opo, Ma'am", "Yes, Ma'am", { note: 'The respectful yes, plus Ma\'am (or Sir) for your boss.' }),
+                s('Tapos na po.', "It's done.", { casual: 'Tapos na.' }),
+                s('Ipapadala ko po mamaya.', "I'll send it later.", { casual: 'Ipapadala ko mamaya.', alt: ['Ise-send ko po mamaya'] }),
+                s('May meeting tayo mamaya.', 'We have a meeting later.'),
+                s('Pasensya na po sa abala.', 'Sorry for the trouble.', { casual: 'Pasensya na sa abala.', alt: ['Pasensiya na po sa abala'] }),
+                s('Uuwi na po ako.', "I'm heading home now.", { casual: 'Uuwi na ako.' })
+              ],
+              chat: chat('ana', 'Checking in with your boss', [
+                say('ana', 'Tapos na ba ang report?', 'Is the report done?'),
+                you("Opo, Ma'am. Tapos na po.", "Yes, Ma'am. It's done.", ['Oo, tapos na.', "Yeah, it's done.", "She's your boss — use opo and po."]),
+                say('ana', 'Salamat! May meeting tayo mamaya, ha.', 'Thanks! We have a meeting later, okay?'),
+                you("Sige po, Ma'am.", "Okay, Ma'am.", ['Bahala na!', 'Come what may!', 'Not what your boss wants to hear!']),
+                say('ana', 'Galing! Sige, balik na tayo sa trabaho.', "Great! Okay, let's get back to work.")
+              ])
+            }
+          ]
         }
       ]
     },
@@ -766,6 +833,7 @@
       chapters: [
         {
           id: 'num', title: 'Numero', en: 'Numbers', emoji: '🔢', c: ['#FBE3ED', '#C8648F'],
+          level: 1, focus: ['travel'],
           goal: 'Count, and understand prices and ages.',
           tips: [
             { h: 'Two number systems', p: 'Tagalog numbers (isa, dalawa…) are used for counting things. For prices and time, people often use Spanish-style numbers: "bente pesos" (20 pesos), "alas tres" (3 o\'clock).' },
@@ -813,6 +881,7 @@
 
         {
           id: 'shop', title: 'Pamimili', en: 'Shopping & markets', emoji: '🛍️', c: ['#E6F2DA', '#66994A'],
+          level: 2, focus: ['travel', 'food'],
           goal: 'Buy things at the market — and haggle a little.',
           tips: [
             { h: 'Mahal = expensive AND love', p: '"Mahal kita" = I love you. "Mahal!" at a market = Expensive! Context is everything.' },
@@ -861,6 +930,7 @@
 
         {
           id: 'eat', title: 'Sa Restawran', en: 'At a restaurant', emoji: '🍽️', c: ['#FCE8DC', '#CF7650'],
+          level: 2, focus: ['travel', 'food'],
           goal: 'Order food, ask what\'s good, and pay.',
           tips: [
             { h: 'Staff say po to you', p: 'Servers and shop staff use po with customers. Use it back to be friendly.' },
@@ -886,7 +956,7 @@
                 say('ate', 'Masarap po ang sinigang at adobo.', 'The sinigang and the adobo are delicious.'),
                 you('Isang adobo po, at isang tubig, walang yelo.', 'One adobo, please, and one water, no ice.', ['Bill po.', 'The bill, please.', "You haven't eaten yet!"]),
                 say('ate', 'Sige po. May kanin po?', 'Sure. With rice?'),
-                you('Opo, salamat po!', 'Yes, thank you!', ['Hindi, ayoko ng kanin!', 'No, I hate rice!', 'In the Philippines? Brave. Try again!'])
+                you('Opo, salamat po!', 'Yes, thank you!', ['Hindi, ayoko ng kanin!', "No, I don't want rice!", 'In the Philippines? Brave. Try again!'])
               ])
             }
           ]
@@ -894,6 +964,7 @@
 
         {
           id: 'go', title: 'Pagbiyahe', en: 'Getting around', emoji: '🛺', c: ['#DCF1EC', '#3D9784'],
+          level: 2, focus: ['travel'],
           goal: 'Ask for directions and ride a jeepney or tricycle.',
           tips: [
             { h: 'CR = restroom', p: 'Filipinos say "CR" (comfort room) for the toilet. "Nasaan po ang CR?" will get you there.' },
@@ -941,6 +1012,7 @@
 
         {
           id: 'help', title: 'Tulong!', en: 'Help & health', emoji: '🆘', c: ['#FADFDF', '#CC5E5E'],
+          level: 2, focus: ['travel'],
           goal: 'Ask for help, say you\'re lost, and explain what hurts.',
           tips: [
             { h: 'Ask politely', p: '"Pwede po bang magtanong?" (May I ask something?) is the perfect polite opener with any stranger.' },

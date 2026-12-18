@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Tara! Learn Tagalog</title>
-  <meta name="description" content="Learn Tagalog step by step — short, fun lessons from English to Tagalog.">
+  <title>Tara!</title>
+  <meta name="description" content="Short, fun language lessons from English: Tagalog, Serbian and Albanian.">
 
   <!-- Home Screen app (iPhone) -->
   <meta name="mobile-web-app-capable" content="yes">
@@ -18,6 +18,15 @@
   <link rel="manifest" href="manifest.webmanifest">
 
   <link rel="stylesheet" href="styles.css">
+  <script>
+    // Light or dark, decided before the page draws (Me → Appearance; Auto follows the iPhone).
+    (function () {
+      var t = 'auto';
+      try { t = JSON.parse(localStorage.getItem('tara-v3')).settings.theme || 'auto'; } catch (e) { /* not set yet */ }
+      if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
 </head>
 <body>
   <div id="app"></div>

@@ -1,7 +1,7 @@
 {
-  "name": "Tara! Learn Tagalog",
+  "name": "Tara!",
   "short_name": "Tara!",
-  "description": "Learn Tagalog step by step — short, fun lessons from English to Tagalog.",
+  "description": "Short, fun language lessons from English: Tagalog, Serbian and Albanian.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
