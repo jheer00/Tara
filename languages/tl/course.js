@@ -15,15 +15,13 @@
     say(who, tagalog, english)                     the other person speaks
     you(tagalog, english, [wrongTl, wrongEn, why], ...)   your turn: pick the right reply
 
-  After changing any Tagalog text, run:  node tools/build_audio.mjs   (makes the voice files)
+  The helpers come from languages/kit.js. Settings (voices, po & opo rules, greetings) are in language.js.
+  After changing any Tagalog text, run:  node tools/build_audio.mjs tl   (makes the voice files)
+  and check the course with:              node tools/check_course.mjs tl
   Item ids come from the Tagalog text, so editing it resets progress for that item only.
 */
 (function () {
-  const w = (tl, en, x = {}) => ({ tl, en, ...x });
-  const s = (tl, en, x = {}) => ({ tl, en, s: true, ...x });
-  const say = (who, tl, en) => ({ who, tl, en });
-  const you = (tl, en, ...wrong) => ({ me: true, tl, en, wrong: wrong.map(([wtl, wen, why]) => ({ tl: wtl, en: wen, why })) });
-  const chat = (partner, title, lines) => ({ with: partner, title, lines });
+  const { w, s, say, you, chat } = window.Tara.kit;
 
   const C = {};
 
@@ -970,29 +968,5 @@
     }
   ];
 
-  // ───────── helpers shared by the app and the audio builder ─────────
-  C.clean = (t) => String(t).replace(/\s*\([^)]*\)/g, '').trim();
-  C.voiceOf = (who, partner) => (who === 'me' ? (C.cast[partner] && C.cast[partner].voice === 'f' ? 'm' : 'f') : (C.cast[who] ? C.cast[who].voice : 'f'));
-  // Spellings that help the voice pronounce a word correctly. Only the recording changes, never the text shown.
-  //   Oo  → the voice says a single short "o"; "Oh-oh" gives the real "OH-oh" with the little stop in between.
-  //   Ate → on its own it is read like English "ate"; "A-te" gives "AH-teh". (In "Ate Liza" it is already fine.)
-  C.spoken = (t) => String(t)
-    .replace(/\b([Oo])o\b/g, (m, o) => (o === 'O' ? 'Oh-oh' : 'oh-oh'))
-    .replace(/^Ate([.!?]*)$/, 'A-te$1');
-  C.audioKey = (voice, text, slow) => (slow ? 's|' : '') + voice + '|' + C.clean(text);
-
-  // Everything that should have a voice recording.
-  C.audioJobs = () => {
-    const jobs = new Map();
-    const add = (voice, text, slow) => { const key = C.audioKey(voice, text, slow); if (!jobs.has(key)) jobs.set(key, { key, voice, text: C.clean(text), slow: !!slow }); };
-    C.stages.forEach((sg) => sg.chapters.forEach((ch) => ch.lessons.forEach((l) => {
-      l.items.forEach((it) => {
-        [it.say || it.tl, it.polite, it.casual].filter(Boolean).forEach((t) => { add('f', t, false); add('f', t, true); });
-      });
-      if (l.chat) l.chat.lines.forEach((ln) => add(C.voiceOf(ln.me ? 'me' : ln.who, l.chat.with), ln.say || ln.tl, false));
-    })));
-    return Array.from(jobs.values());
-  };
-
-  window.COURSE = C;
+  window.Tara.course = C;
 })();

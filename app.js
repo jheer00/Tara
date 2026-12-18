@@ -1,16 +1,19 @@
-/* Tara! — learn Tagalog. No frameworks, no build step. */
+/* Tara! — the learning engine and screens. No frameworks, no build step.
+   It works for any language in languages/: the language's settings come from Tara.language, its lessons
+   from Tara.course and its voice recordings from Tara.audio, all loaded by boot.js. */
 'use strict';
 
 (function () {
-  const C = window.COURSE;
-  const AIDX = window.AUDIO_INDEX || {};
-  const STORE_KEY = 'tara-v2';
+  const T = window.Tara, K = T.kit, LANG = T.language, C = T.course;
+  const AIDX = T.audio || {};
+  const BASE = T.base || '';            // the language's folder, e.g. languages/tl/
+  const REG = LANG.register || null;    // formal vs. casual speech (po & opo in Tagalog), if the language has it
+  const STORE_KEY = 'tara-v3', OLD_KEY = 'tara-v2';
   const DAY = 86400000;
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32]; // review spacing in days, by strength level
   const MAX_BOX = INTERVALS.length - 1;
 
-  const PRAISE = [['Magaling!', 'Great job!'], ['Galing!', 'Nice!'], ['Tama!', 'Correct!'], ['Ayos!', 'Awesome!'], ['Husay!', 'Well done!'], ['Astig!', 'Cool!']];
-  const OOPS = [['Muntik na!', 'Almost!'], ['Okay lang!', "It's okay!"], ['Sayang!', 'Too bad!']];
+  const PRAISE = LANG.ui.praise, OOPS = LANG.ui.oops;
 
   // ---------- utilities ----------
   const app = document.getElementById('app');
@@ -21,8 +24,7 @@
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const todayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const dayDiff = (a, b) => Math.round((new Date(b + 'T00:00') - new Date(a + 'T00:00')) / DAY);
-  const norm = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
-    .replace(/[-–—]/g, ' ').replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+  const norm = K.norm;   // ignores case, accents and punctuation
   const stripParens = (s) => String(s).replace(/\s*\([^)]*\)/g, '').trim();
   const uniqById = (arr) => { const seen = new Set(); return arr.filter((x) => (seen.has(x.id) ? false : seen.add(x.id))); };
 
@@ -48,78 +50,122 @@
       ch.lessons.forEach((l, li) => {
         l.chapter = ch; l.num = li + 1; l.index = LESSONS.length; LESSONS.push(l);
         l.items.forEach((it) => {
-          it.id = norm(it.tl).replace(/ /g, '-');
+          it.id = K.itemId(it);
           it.lesson = l; it.isSentence = !!it.s;
-          if (it.polite) it.pair = { casual: it.tl, polite: it.polite };
-          else if (it.casual) it.pair = { casual: it.casual, polite: it.tl };
+          if (REG && it.polite) it.pair = { casual: it.target, polite: it.polite };
+          else if (REG && it.casual) it.pair = { casual: it.casual, polite: it.target };
           if (!ITEMS[it.id]) { ITEMS[it.id] = it; ALL.push(it); }
         });
       });
     });
   });
-  const ELDERS = ['lola', 'lolo', 'tita', 'tito'];
-  const PEERS = Object.keys(C.cast).filter((k) => !C.cast[k].elder);
+  const FORMAL = REG ? REG.formalPeople : [], CASUAL = REG ? REG.casualPeople : [];
+  const voiceOf = (who, partner) => K.voiceOf(C.cast, who, partner);
 
   // ---------- saved progress ----------
+  // One record for the whole app: shared settings, plus each language's own progress in langs[id].
+  // Opening or switching a language never touches another language's XP, streak, lessons, words or saved lesson.
+  function langDefaults() {
+    return { done: {}, items: {}, xp: 0, xpDays: {}, streak: 0, best: 0, lastDay: null, sessions: 0, saved: {}, audioSaved: false };
+  }
   function defaults() {
-    return {
-      v: 2, done: {}, items: {}, xp: 0, xpDays: {}, streak: 0, best: 0, lastDay: null, sessions: 0,
-      settings: { goal: 30, sound: true, autoplay: true }, installDismissed: false, audioSaved: false, saved: {}
-    };
+    return { v: 3, active: LANG.id, settings: { goal: 30, sound: true, autoplay: true }, installDismissed: false, langs: {} };
+  }
+  // Versions before December 2026 (v2) kept one course's progress at the top level. It was always Tagalog.
+  function fromV2(old) {
+    const d = defaults(), p = langDefaults();
+    for (const k in p) if (old[k] !== undefined) p[k] = old[k];
+    d.settings = Object.assign(d.settings, old.settings || {});
+    d.installDismissed = !!old.installDismissed;
+    d.active = 'tl';
+    d.langs.tl = p;
+    return d;
+  }
+  // Fills in anything missing from a saved record.
+  function tidy(data) {
+    const d = defaults();
+    const out = Object.assign(d, data, { settings: Object.assign(d.settings, data.settings || {}), langs: Object.assign({}, data.langs) });
+    for (const id in out.langs) out.langs[id] = Object.assign(langDefaults(), out.langs[id]);
+    return out;
   }
   function load() {
     try {
       const raw = JSON.parse(localStorage.getItem(STORE_KEY));
-      if (raw && raw.v === 2) { const d = defaults(); return Object.assign(d, raw, { settings: Object.assign(d.settings, raw.settings || {}) }); }
+      if (raw && raw.v === 3) return tidy(raw);
+    } catch (e) { /* ignore corrupt data */ }
+    try {
+      // First start after the update: copy the old progress. The old record is left untouched, as a fallback.
+      const old = JSON.parse(localStorage.getItem(OLD_KEY));
+      if (old && old.v === 2) {
+        const moved = fromV2(old);
+        try { localStorage.setItem(STORE_KEY, JSON.stringify(moved)); } catch (e) { /* storage blocked */ }
+        return moved;
+      }
     } catch (e) { /* ignore corrupt data */ }
     return defaults();
   }
-  let S = load();
+  let S = load(), P;   // P: the progress of the language that is open
+  const openLang = () => { P = S.langs[LANG.id] || (S.langs[LANG.id] = langDefaults()); };
+  openLang();
   const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) { /* storage blocked */ } };
 
-  const streakNow = () => (!S.lastDay ? 0 : (dayDiff(S.lastDay, todayKey()) <= 1 ? S.streak : 0));
-  const xpToday = () => S.xpDays[todayKey()] || 0;
-  const isDone = (l) => (S.done[l.id] || 0) > 0;
+  const streakNow = () => (!P.lastDay ? 0 : (dayDiff(P.lastDay, todayKey()) <= 1 ? P.streak : 0));
+  // The daily goal is for the whole app: XP from every language counts towards it.
+  const xpOn = (day) => Object.values(S.langs).reduce((a, p) => a + (p.xpDays[day] || 0), 0);
+  const xpToday = () => xpOn(todayKey());
+  const isDone = (l) => (P.done[l.id] || 0) > 0;
   const nextLesson = () => LESSONS.find((l) => !isDone(l)) || null;
-  const learnedItems = () => ALL.filter((it) => S.items[it.id] || isDone(it.lesson));
-  const strength = (it) => (S.items[it.id] ? S.items[it.id].b : 0);
-  const isDue = (it) => { const r = S.items[it.id]; return !r || r.due <= Date.now(); };
+  const learnedItems = () => ALL.filter((it) => P.items[it.id] || isDone(it.lesson));
+  const strength = (it) => (P.items[it.id] ? P.items[it.id].b : 0);
+  const isDue = (it) => { const r = P.items[it.id]; return !r || r.due <= Date.now(); };
   const chapterDone = (ch) => ch.lessons.filter(isDone).length;
 
   function recordActivity(xp) {
     const t = todayKey();
-    const firstToday = S.lastDay !== t;
+    const firstToday = P.lastDay !== t;
     if (firstToday) {
-      const gap = S.lastDay ? dayDiff(S.lastDay, t) : 99;
-      S.streak = gap === 1 ? S.streak + 1 : 1;
-      S.lastDay = t;
+      const gap = P.lastDay ? dayDiff(P.lastDay, t) : 99;
+      P.streak = gap === 1 ? P.streak + 1 : 1;
+      P.lastDay = t;
     }
-    S.best = Math.max(S.best, S.streak);
-    S.xp += xp; S.xpDays[t] = (S.xpDays[t] || 0) + xp; S.sessions++;
+    P.best = Math.max(P.best, P.streak);
+    P.xp += xp; P.xpDays[t] = (P.xpDays[t] || 0) + xp; P.sessions++;
     save();
     return firstToday;
   }
   function updateItem(id, ok) {
-    const r = S.items[id] || { b: 0, due: 0, c: 0, w: 0 };
+    const r = P.items[id] || { b: 0, due: 0, c: 0, w: 0 };
     if (ok) { r.b = Math.min(r.b + 1, MAX_BOX); r.c++; } else { r.b = 0; r.w++; }
     r.due = Date.now() + INTERVALS[r.b] * DAY - 3600000;
-    S.items[id] = r;
+    P.items[id] = r;
   }
 
-  // ---------- audio: real Filipino voice recordings ----------
-  let actx = null, master = null, curSrc = null;
+  // ---------- audio: voice recordings ----------
+  // On iPhone, leaving the app (another app, the lock screen, a call) interrupts its audio, and the old
+  // audio context can stay silent afterwards, sometimes while still claiming to be "running". So once the
+  // app has been hidden or interrupted, the next tap starts a fresh audio context. Clips that were already
+  // loaded are kept, so nothing is downloaded again and the app doesn't need to reload.
+  let actx = null, master = null, curSrc = null, curEnd = null, unlocked = false, stale = false;
   const bufs = new Map();
+  function freshContext() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    stopVoice();
+    if (actx) { try { actx.close(); } catch (e) { /* already closed */ } }
+    const c = new AC();
+    c.onstatechange = () => { if (c === actx && c.state === 'interrupted') stale = true; };   // 'interrupted': iOS only
+    actx = c; master = c.createGain(); master.connect(c.destination);
+    unlocked = false;
+    return c;
+  }
   function ctx() {
-    if (!actx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      actx = new AC(); master = actx.createGain(); master.connect(actx.destination);
-    }
-    if (actx.state === 'suspended') actx.resume();
+    if (!actx || actx.state === 'closed') freshContext();
+    if (actx && actx.state !== 'running') { const r = actx.resume(); if (r && r.catch) r.catch(() => {}); }
     return actx;
   }
-  let unlocked = false;
+  // Runs at the start of every tap: the only moment iOS lets a page start sound.
   function unlockAudio() {
+    if (stale || (actx && actx.state === 'interrupted')) { stale = false; freshContext(); }
     const c = ctx(); if (!c) return;
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* older iOS */ }
     if (!unlocked) { // play one silent sample inside the tap so iOS allows later playback
@@ -127,19 +173,34 @@
       src.buffer = b; src.connect(c.destination); src.start(0); unlocked = true;
     }
   }
-  const fileFor = (text, voice = 'f', slow = false) => AIDX[C.audioKey(voice, text, slow)];
+  function appHidden() {
+    stopVoice();
+    document.querySelectorAll('.playing').forEach((b) => b.classList.remove('playing'));
+    stale = true;
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) appHidden(); });
+  window.addEventListener('pagehide', appHidden);
+  window.addEventListener('pageshow', (e) => { if (e.persisted) stale = true; });
+  try {
+    if (navigator.audioSession) navigator.audioSession.addEventListener('statechange', () => { if (navigator.audioSession.state === 'interrupted') stale = true; });
+  } catch (e) { /* not supported */ }
+
+  const fileFor = (text, voice = 'f', slow = false) => AIDX[K.audioKey(voice, text, slow)];
   const hasAudio = (text, voice = 'f') => !!(fileFor(text, voice) || fileFor(text, voice === 'f' ? 'm' : 'f'));
-  const itemText = (it) => it.say || it.tl;
+  const itemText = (it) => it.say || it.target;
   function loadBuf(id) {
     if (bufs.has(id)) return bufs.get(id);
-    const c = ctx();
-    const p = fetch(`audio/${id}.mp3`)
+    const p = fetch(`${BASE}audio/${id}.mp3`)
       .then((r) => { if (!r.ok) throw new Error('missing audio'); return r.arrayBuffer(); })
-      .then((ab) => new Promise((res, rej) => c.decodeAudioData(ab, res, rej)));
+      .then((ab) => new Promise((res, rej) => { const c = ctx(); if (!c) rej(new Error('no audio')); else c.decodeAudioData(ab, res, rej); }));
     bufs.set(id, p); p.catch(() => bufs.delete(id));
     return p;
   }
-  function stopVoice() { if (curSrc) { try { curSrc.onended = null; curSrc.stop(); } catch (e) { /* already stopped */ } curSrc = null; } }
+  // Stops the voice; whoever was waiting for it to finish carries on.
+  function stopVoice() {
+    if (curSrc) { try { curSrc.onended = null; curSrc.stop(); } catch (e) { /* already stopped */ } curSrc = null; }
+    if (curEnd) { const end = curEnd; curEnd = null; end(); }
+  }
   function markPlaying(text, on) {
     document.querySelectorAll('.spk, .listen-btn').forEach((b) => { if (b.dataset.text === text) b.classList.toggle('playing', on); });
   }
@@ -151,12 +212,14 @@
     markPlaying(text, true);
     return loadBuf(id).then((buf) => new Promise((res) => {
       stopVoice();
-      const src = actx.createBufferSource();
+      const c = ctx();
+      const src = c.createBufferSource();
       src.buffer = buf;
       if (slow && !exactSlow) src.playbackRate.value = 0.8;
       src.connect(master);
-      src.onended = () => { if (curSrc === src) curSrc = null; markPlaying(text, false); res(); };
-      src.start(); curSrc = src;
+      const end = () => { markPlaying(text, false); res(); };
+      src.onended = () => { if (curSrc === src) { curSrc = null; curEnd = null; } end(); };
+      src.start(); curSrc = src; curEnd = end;
     })).catch(() => { markPlaying(text, false); });
   }
   function prefetch(list) { if (!ctx()) return; list.forEach(([t, v]) => { const id = fileFor(t, v || 'f'); if (id) loadBuf(id).catch(() => {}); }); }
@@ -235,7 +298,7 @@
 
   // ---------- exercise builders ----------
   function mkMC(item, dir, pool) {
-    const key = dir === 'en2tl' ? (x) => norm(x.tl) : (x) => norm(x.en);
+    const key = dir === 'toTarget' ? (x) => norm(x.target) : (x) => norm(x.en);
     const seen = new Set([key(item)]), out = [];
     const take = (cands) => {
       for (const c of shuffle(cands)) {
@@ -248,7 +311,7 @@
     return { t: 'mc', item, dir, options: shuffle([item, ...out]) };
   }
   function mkListen(item, pool) {
-    const st = mkMC(item, 'en2tl', pool);
+    const st = mkMC(item, 'toTarget', pool);
     st.t = 'listen';
     return st;
   }
@@ -264,7 +327,7 @@
     for (const t of avoid) { if (extra.length >= want) break; if (!used.has(norm(t))) { used.add(norm(t)); extra.push(t); } }
     for (const c of shuffle(extraFrom)) {
       if (extra.length >= want) break;
-      for (const tk of shuffle(tokens(lang === 'tl' ? c.tl : c.en, lang))) {
+      for (const tk of shuffle(tokens(lang === 'target' ? c.target : c.en, lang))) {
         if (extra.length >= want) break;
         if (!used.has(norm(tk)) && tk.length > 1) { used.add(norm(tk)); extra.push(tk); }
       }
@@ -272,11 +335,11 @@
     return shuffle([...answer, ...extra]);
   }
   function mkBuild(item, dir, pool) {
-    const lang = dir === 'en2tl' ? 'tl' : 'en';
-    const text = lang === 'tl' ? item.tl : item.en;
+    const lang = dir === 'toTarget' ? 'target' : 'en';
+    const text = lang === 'target' ? item.target : item.en;
     const want = tokens(text, lang).length <= 3 ? 2 : 3;
     const others = pool.filter((p) => p !== item).concat(ALL.filter((p) => p !== item));
-    const accepted = [text, ...((lang === 'tl' ? item.alt : item.enAlt) || [])].map((a) => norm(stripParens(a)));
+    const accepted = [text, ...((lang === 'target' ? item.alt : item.enAlt) || [])].map((a) => norm(stripParens(a)));
     return { t: 'build', item, dir, tiles: tilesFor(text, lang, [], others, want), accepted };
   }
   const mkType = (item) => ({ t: 'type', item });
@@ -284,40 +347,40 @@
     const chosen = [], seenTl = new Set(), seenEn = new Set();
     const add = (it) => {
       if (chosen.length >= 5 || it.isSentence) return;
-      const a = norm(it.tl), b = norm(it.en);
+      const a = norm(it.target), b = norm(it.en);
       if (seenTl.has(a) || seenEn.has(b)) return;
       seenTl.add(a); seenEn.add(b); chosen.push(it);
     };
     seed.forEach(add); shuffle(pool).forEach(add);
     return { t: 'match', items: chosen, left: shuffle(chosen), right: shuffle(chosen) };
   }
-  // Politeness: pick the right version for the person you're talking to.
+  // Formal or casual: pick the right version for the person you're talking to.
   function mkRegister(item) {
-    const elder = Math.random() < 0.72;
-    const person = elder ? pick(ELDERS) : pick(PEERS);
+    const formal = Math.random() < REG.formalShare;
+    const person = formal ? pick(FORMAL) : pick(CASUAL);
     return {
-      t: 'register', item, person, answer: elder ? 'polite' : 'casual',
-      options: shuffle([{ tl: item.pair.casual, kind: 'casual' }, { tl: item.pair.polite, kind: 'polite' }])
+      t: 'register', item, person, answer: formal ? 'polite' : 'casual',
+      options: shuffle([{ target: item.pair.casual, kind: 'casual' }, { target: item.pair.polite, kind: 'polite' }])
     };
   }
-  // Politeness: rebuild the casual sentence respectfully, with tiles.
+  // Formal: rebuild the casual sentence respectfully, with tiles.
   function mkPBuild(item, pool) {
-    const person = pick(ELDERS);
+    const person = pick(FORMAL);
     const polite = item.pair.polite, casual = item.pair.casual;
-    const politeSet = new Set(tokens(polite, 'tl').map(norm));
-    const trap = tokens(casual, 'tl').filter((t) => !politeSet.has(norm(t)));
-    const tiles = tilesFor(polite, 'tl', trap, pool.filter((p) => p !== item), Math.max(2, trap.length + 1));
+    const politeSet = new Set(tokens(polite, 'target').map(norm));
+    const trap = tokens(casual, 'target').filter((t) => !politeSet.has(norm(t)));
+    const tiles = tilesFor(polite, 'target', trap, pool.filter((p) => p !== item), Math.max(2, trap.length + 1));
     return { t: 'pbuild', item, person, tiles, accepted: [norm(polite)] };
   }
-  const typeable = (it) => !it.isSentence || tokens(it.tl, 'tl').length <= 4;
+  const typeable = (it) => !it.isSentence || tokens(it.target, 'target').length <= 4;
 
   function randomStep(it, pool) {
     const opts = [];
     if (it.isSentence) {
-      opts.push(() => mkBuild(it, 'en2tl', pool), () => mkBuild(it, 'tl2en', pool));
+      opts.push(() => mkBuild(it, 'toTarget', pool), () => mkBuild(it, 'toEn', pool));
       if (typeable(it)) opts.push(() => mkType(it));
     } else {
-      opts.push(() => mkMC(it, 'en2tl', pool), () => mkMC(it, 'tl2en', pool), () => mkType(it));
+      opts.push(() => mkMC(it, 'toTarget', pool), () => mkMC(it, 'toEn', pool), () => mkType(it));
       if (hasAudio(itemText(it))) opts.push(() => mkListen(it, pool));
     }
     if (it.pair) opts.push(() => mkRegister(it), () => mkPBuild(it, pool));
@@ -342,7 +405,7 @@
     const steps = [];
     words.forEach((w, i) => {
       steps.push({ t: 'intro', item: w });
-      steps.push(i % 2 && hasAudio(itemText(w)) ? mkListen(w, pool) : mkMC(w, 'en2tl', pool));
+      steps.push(i % 2 && hasAudio(itemText(w)) ? mkListen(w, pool) : mkMC(w, 'toTarget', pool));
       if (i === 2 && words.length > 4) {
         const seen = words.slice(0, 3);
         steps.push(mkMatch(seen, pool.filter((p) => !l.items.includes(p) || seen.includes(p))));
@@ -350,16 +413,16 @@
     });
     sents.forEach((s) => {
       if (words.length < 3) steps.push({ t: 'intro', item: s });
-      steps.push(mkBuild(s, 'en2tl', pool));
+      steps.push(mkBuild(s, 'toTarget', pool));
     });
     shuffle(l.items.filter((i) => i.pair)).slice(0, 3).forEach((it, i) => steps.push(i % 2 ? mkPBuild(it, pool) : mkRegister(it)));
     const review = sample(words, Math.min(3, words.length)).map((w, i) => {
       if (i === 0) return mkType(w);
-      if (i === 1) return mkMC(w, 'tl2en', pool);
-      return hasAudio(itemText(w)) ? mkListen(w, pool) : mkMC(w, 'tl2en', pool);
+      if (i === 1) return mkMC(w, 'toEn', pool);
+      return hasAudio(itemText(w)) ? mkListen(w, pool) : mkMC(w, 'toEn', pool);
     });
     steps.push(...shuffle(review));
-    if (sents.length) steps.push(mkBuild(pick(sents), 'tl2en', pool));
+    if (sents.length) steps.push(mkBuild(pick(sents), 'toEn', pool));
     if (words.length >= 3) steps.push(mkMatch(shuffle(words), pool));
     if (l.chat) steps.push({ t: 'chat', chat: l.chat });
     return { steps, pool };
@@ -374,7 +437,7 @@
   }
   function reviewItems(limit = 10, filter = () => true) {
     return learnedItems().filter(filter)
-      .map((it) => ({ it, r: S.items[it.id] || { b: 0, due: 0 } }))
+      .map((it) => ({ it, r: P.items[it.id] || { b: 0, due: 0 } }))
       .sort((a, b) => (a.r.due - b.r.due) || (a.r.b - b.r.b) || (Math.random() - 0.5))
       .slice(0, limit).map((x) => x.it);
   }
@@ -385,35 +448,39 @@
   function pack(v) {
     if (Array.isArray(v)) return v.map(pack);
     if (v && typeof v === 'object') {
-      if (typeof v.tl === 'string' && v.lesson) return { $i: [v.lesson.id, v.lesson.items.indexOf(v)] };
+      if (typeof v.target === 'string' && v.lesson) return { $i: [v.lesson.id, v.lesson.items.indexOf(v)] };
       if (Array.isArray(v.lines) && v.with) return { $c: LESSONS.find((l) => l.chat === v).id };
       const o = {}; for (const k in v) o[k] = pack(v[k]); return o;
     }
     return v;
   }
+  const OLD_DIR = { en2tl: 'toTarget', tl2en: 'toEn' };
   function unpack(v) {
     if (Array.isArray(v)) return v.map(unpack);
     if (v && typeof v === 'object') {
       if (v.$i) { const l = LESSON_BY_ID[v.$i[0]], it = l && l.items[v.$i[1]]; if (!it) throw new Error('course changed'); return it; }
       if (v.$c) { const l = LESSON_BY_ID[v.$c]; if (!l || !l.chat) throw new Error('course changed'); return l.chat; }
-      const o = {}; for (const k in v) o[k] = unpack(v[k]); return o;
+      // Lessons saved by older versions used 'tl' for the language's text and en2tl / tl2en for directions.
+      const o = {};
+      for (const k in v) o[k === 'tl' ? 'target' : k] = k === 'dir' ? (OLD_DIR[v[k]] || v[k]) : unpack(v[k]);
+      return o;
     }
     return v;
   }
   function saveSession() {
     if (!L || !L.lesson || (L.mode !== 'lesson' && L.mode !== 'replay')) return;
-    S.saved[L.lesson.id] = {
+    P.saved[L.lesson.id] = {
       mode: L.mode, idx: L.idx, orig: L.orig, progress: L.progress, correct: L.correct, mistakes: L.mistakes,
       bestCombo: L.bestCombo, res: L.res, secs: Math.round((Date.now() - L.start) / 1000), at: Date.now(),
       steps: pack(L.steps), pool: pack(L.pool)
     };
     save();
   }
-  const savedFor = (l) => { const sv = S.saved[l.id]; return sv && sv.idx < sv.steps.length ? sv : null; };
+  const savedFor = (l) => { const sv = P.saved[l.id]; return sv && sv.idx < sv.steps.length ? sv : null; };
   const savedPct = (sv) => Math.min(99, Math.round((sv.progress / sv.orig) * 100));
   const lastSaved = () => {
-    const ids = Object.keys(S.saved).filter((id) => LESSON_BY_ID[id] && savedFor(LESSON_BY_ID[id]));
-    ids.sort((a, b) => S.saved[b].at - S.saved[a].at);
+    const ids = Object.keys(P.saved).filter((id) => LESSON_BY_ID[id] && savedFor(LESSON_BY_ID[id]));
+    ids.sort((a, b) => P.saved[b].at - P.saved[a].at);
     return ids.length ? LESSON_BY_ID[ids[0]] : null;
   };
 
@@ -428,7 +495,7 @@
     if (mode === 'lesson' && lesson) {
       const sv = savedFor(lesson);
       if (sv && !fresh) { try { resumed = Object.assign({}, sv, { steps: unpack(sv.steps), pool: unpack(sv.pool) }); } catch (e) { resumed = null; } }
-      if (!resumed) delete S.saved[lesson.id];
+      if (!resumed) delete P.saved[lesson.id];
     }
     if (resumed) { mode = resumed.mode; plan = resumed; }
     else if (mode === 'lesson' && !isDone(lesson)) plan = planNewLesson(lesson);
@@ -474,11 +541,11 @@
     let xp = L.mode === 'lesson' ? 20 : 12;
     if (acc === 100) xp += 5;
     Object.entries(L.res).forEach(([id, ok]) => updateItem(id, ok));
-    if (L.mode === 'lesson' || L.mode === 'replay') { S.done[L.lesson.id] = (S.done[L.lesson.id] || 0) + 1; delete S.saved[L.lesson.id]; }
+    if (L.mode === 'lesson' || L.mode === 'replay') { P.done[L.lesson.id] = (P.done[L.lesson.id] || 0) + 1; delete P.saved[L.lesson.id]; }
     const goalBefore = xpToday() >= S.settings.goal;
     const firstToday = recordActivity(xp);
     R = {
-      mode: L.mode, lesson: L.lesson, xp, acc, secs, streak: S.streak, firstToday,
+      mode: L.mode, lesson: L.lesson, xp, acc, secs, streak: P.streak, firstToday,
       goalReached: !goalBefore && xpToday() >= S.settings.goal,
       learned: L.mode === 'lesson' ? L.lesson.items.filter((i) => !i.isSentence).slice(0, 8) : []
     };
@@ -495,12 +562,12 @@
     else renderHome();
   }
 
+  // The greeting comes from the language; the colour follows the time of day (morning, midday, afternoon, evening).
+  const DAY_COLORS = [['#FFE9D6', '#E0855A'], ['#FFF1CF', '#B97C22'], ['#FCE4E8', '#CF667D'], ['#E9E4FA', '#7F6DCB']];
   function timeOfDay() {
-    const h = new Date().getHours();
-    if (h < 11) return { tl: 'Magandang umaga!', en: 'Good morning!', g: ['#FFE9D6', '#E0855A'] };
-    if (h < 13) return { tl: 'Magandang tanghali!', en: 'Good noon!', g: ['#FFF1CF', '#B97C22'] };
-    if (h < 18) return { tl: 'Magandang hapon!', en: 'Good afternoon!', g: ['#FCE4E8', '#CF667D'] };
-    return { tl: 'Magandang gabi!', en: 'Good evening!', g: ['#E9E4FA', '#7F6DCB'] };
+    const h = new Date().getHours(), list = LANG.ui.greetings;
+    const greet = list.find((x) => h < x.until) || list[list.length - 1];
+    return { text: greet.text, en: greet.en, g: DAY_COLORS[h < 11 ? 0 : h < 13 ? 1 : h < 18 ? 2 : 3] };
   }
 
   function tabBar() {
@@ -531,7 +598,6 @@
 
   function homeTab() {
     const tod = timeOfDay();
-    const greetText = tod.tl.replace('!', '');
     const paused = lastSaved();
     const nl = paused || nextLesson();
     let cont;
@@ -540,7 +606,7 @@
       cont = `<button class="continue" style="${grad(ch)}" data-act="start" data-l="${nl.index}">
         <div class="cont-emoji">${ch.emoji}</div>
         <div class="cont-txt">
-          <div class="kicker">${sv ? 'Continue where you left off' : S.sessions ? 'Up next' : 'Start here'} · Chapter ${ch.index + 1}, lesson ${nl.num}</div>
+          <div class="kicker">${sv ? 'Continue where you left off' : P.sessions ? 'Up next' : 'Start here'} · Chapter ${ch.index + 1}, lesson ${nl.num}</div>
           <div class="cont-title">${esc(nl.title)}</div>
           <div class="cont-sub">${esc(ch.title)} — ${esc(ch.en)}${nl.chat ? ' · 💬 conversation' : ''}</div>
           ${sv ? `<div class="mini-bar"><i style="width:${savedPct(sv)}%"></i></div>` : ''}
@@ -568,8 +634,8 @@
     return `<header class="hero" style="--g1:${tod.g[0]};--g2:${tod.g[1]}">
         <div class="hero-top"><div class="brand">Tara!</div>${statPills(true)}</div>
         <div class="hero-greet">
-          <button class="greet" data-act="play" data-text="${esc(greetText)}" data-voice="f">${esc(tod.tl)}${hasAudio(greetText) ? ' <span class="greet-spk">🔊</span>' : ''}</button>
-          <p>${esc(tod.en)} Ready for some Tagalog?</p>
+          <button class="greet" data-act="play" data-text="${esc(tod.text)}" data-voice="f">${esc(tod.text)}!${hasAudio(tod.text) ? ' <span class="greet-spk">🔊</span>' : ''}</button>
+          <p>${esc(tod.en)}! Ready for some ${esc(LANG.name)}?</p>
         </div>
         ${mascot('happy', 'hero-sun')}
       </header>
@@ -578,7 +644,7 @@
         ${install}
         <div class="section-h"><h3>Your learning plan</h3><span>${LESSONS.filter(isDone).length}/${LESSONS.length} lessons</span></div>
         ${plan}
-        <p class="fine center">${ALL.length} words & phrases · ${LESSONS.filter((l) => l.chat).length} conversations · real Filipino voices</p>
+        <p class="fine center">${ALL.length} words & phrases · ${LESSONS.filter((l) => l.chat).length} conversations · ${esc(LANG.tts.short)}</p>
       </div>`;
   }
 
@@ -602,14 +668,14 @@
     const nl = nextLesson();
     const rows = ch.lessons.map((l) => {
       const sv = savedFor(l), done = isDone(l), cur = nl === l || !!sv;
-      const words = l.items.filter((i) => !i.isSentence).slice(0, 4).map((i) => i.tl);
-      const preview = (words.length ? words : l.items.slice(0, 2).map((i) => stripParens(i.tl))).join(' · ');
-      const hasPo = l.items.some((i) => i.pair);
+      const words = l.items.filter((i) => !i.isSentence).slice(0, 4).map((i) => i.target);
+      const preview = (words.length ? words : l.items.slice(0, 2).map((i) => stripParens(i.target))).join(' · ');
+      const hasPairs = l.items.some((i) => i.pair);
       return `<li class="tl-row ${sv ? 'current' : done ? 'done' : cur ? 'current' : ''}">
         <button data-act="lesson" data-l="${l.index}">
           <span class="tl-dot">${sv ? ICON.play : done ? ICON.check : cur ? ICON.play : l.num}</span>
           <span class="tl-body"><b>${esc(l.title)}</b><small>${esc(preview)}</small>
-            <span class="tags">${l.chat ? '<span class="tag">💬 Conversation</span>' : ''}${hasPo ? '<span class="tag">🙏 Po practice</span>' : ''}${sv ? `<span class="tag go">▶ ${savedPct(sv)}% done</span>` : ''}${done ? `<span class="tag ok">Done ${S.done[l.id]}×</span>` : ''}</span>
+            <span class="tags">${l.chat ? '<span class="tag">💬 Conversation</span>' : ''}${hasPairs ? `<span class="tag">${esc(REG.tag)}</span>` : ''}${sv ? `<span class="tag go">▶ ${savedPct(sv)}% done</span>` : ''}${done ? `<span class="tag ok">Done ${P.done[l.id]}×</span>` : ''}</span>
           </span>
         </button>
       </li>`;
@@ -652,7 +718,7 @@
           <div class="cont-go">${ICON.play}</div>
         </button>
         <div class="grid2">
-          ${drill('polite', '🙏', 'Po & opo drill', `${pairs} phrases · who gets po?`, pairs >= 2, ['#F5E3F0', '#B06C9F'])}
+          ${REG ? drill('polite', REG.emoji, esc(REG.drillTitle), esc(REG.drillSub(pairs)), pairs >= 2, ['#F5E3F0', '#B06C9F']) : ''}
           ${drill('listen', '🎧', 'Listening', `${audioCount} words · train your ear`, audioCount >= 4, ['#DAF0F2', '#3C95A3'])}
         </div>
         <div class="grid2">
@@ -660,9 +726,11 @@
           <div class="card mini"><div class="mini-num">${strong}</div><div class="mini-lbl">words mastered</div></div>
         </div>
         <div class="section-h"><h3>Guides</h3></div>
-        <button class="card row-btn" data-act="guide"><span class="row-emoji">🗣️</span><span><b>Pronunciation guide</b><br><small>How Tagalog sounds work</small></span><span class="chev">›</span></button>
-        <button class="card row-btn" data-act="tips" data-c="1"><span class="row-emoji">🙏</span><span><b>Po & opo explained</b><br><small>Who gets po, and where it goes</small></span><span class="chev">›</span></button>
-        <button class="card row-btn" data-act="tips" data-c="${CHAPTERS.findIndex((c) => c.id === 'little')}"><span class="row-emoji">✨</span><span><b>The little words</b><br><small>na, pa, lang, naman, ba</small></span><span class="chev">›</span></button>
+        <button class="card row-btn" data-act="guide"><span class="row-emoji">🗣️</span><span><b>Pronunciation guide</b><br><small>How ${esc(LANG.name)} sounds work</small></span><span class="chev">›</span></button>
+        ${(LANG.guides || []).map((gd) => {
+          const i = CHAPTERS.findIndex((c) => c.id === gd.chapter);
+          return i < 0 ? '' : `<button class="card row-btn" data-act="tips" data-c="${i}"><span class="row-emoji">${gd.emoji}</span><span><b>${esc(gd.title)}</b><br><small>${esc(gd.sub)}</small></span><span class="chev">›</span></button>`;
+        }).join('')}
       </div>`;
   }
 
@@ -676,13 +744,13 @@
     let any = false;
     const html = CHAPTERS.map((ch) => {
       const items = uniqById(ch.lessons.flatMap((l) => l.items)).filter((it) =>
-        (phraseFilter.all || learned.has(it.id)) && (!q || norm(it.tl).includes(q) || norm(it.en).includes(q) || (it.pair && norm(it.pair.polite).includes(q))));
+        (phraseFilter.all || learned.has(it.id)) && (!q || norm(it.target).includes(q) || norm(it.en).includes(q) || (it.pair && norm(it.pair.polite).includes(q))));
       if (!items.length) return '';
       any = true;
       return `<h3 class="list-h"><span class="list-emoji" style="${grad(ch)}">${ch.emoji}</span>${esc(ch.title)} <small>${esc(ch.en)}</small></h3>
         <div class="card list">${items.map((it) => `<div class="word-row">
           ${spk(itemText(it))}
-          <button class="wr-main" data-act="word" data-id="${it.id}"><b>${esc(it.tl)}</b><span>${esc(it.en)}</span>${it.polite ? `<em>🙏 ${esc(it.polite)}</em>` : ''}</button>
+          <button class="wr-main" data-act="word" data-id="${it.id}"><b>${esc(it.target)}</b><span>${esc(it.en)}</span>${it.pair && it.polite ? `<em>${REG.emoji} ${esc(it.polite)}</em>` : ''}</button>
           ${learned.has(it.id) ? dots(it) : ''}
         </div>`).join('')}</div>`;
     }).join('');
@@ -691,7 +759,7 @@
   function phrasesTab() {
     return `<div class="page-h"><h1>Phrasebook</h1></div>
       <div class="pad">
-        <input id="psearch" class="search" type="search" placeholder="Search English or Tagalog" value="${esc(phraseFilter.q)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        <input id="psearch" class="search" type="search" placeholder="Search English or ${esc(LANG.name)}" value="${esc(phraseFilter.q)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
         <div class="seg"><button class="${!phraseFilter.all ? 'on' : ''}" data-act="pfilter" data-all="0">Learned</button><button class="${phraseFilter.all ? 'on' : ''}" data-act="pfilter" data-all="1">All ${ALL.length}</button></div>
         <div id="plist">${phraseListHTML()}</div>
       </div>`;
@@ -703,14 +771,14 @@
 
   function meTab() {
     const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() - (6 - i)); return d; });
-    const vals = days.map((d) => S.xpDays[todayKey(d)] || 0);
+    const vals = days.map((d) => xpOn(todayKey(d)));
     const max = Math.max(S.settings.goal, ...vals);
     const audioFiles = new Set(Object.values(AIDX)).size;
     return `<div class="page-h"><h1>Profile</h1></div>
       <div class="pad">
         <div class="grid2">
-          <div class="card mini"><div class="mini-num">🔥 ${streakNow()}</div><div class="mini-lbl">day streak · best ${S.best}</div></div>
-          <div class="card mini"><div class="mini-num">⚡ ${S.xp}</div><div class="mini-lbl">total XP</div></div>
+          <div class="card mini"><div class="mini-num">🔥 ${streakNow()}</div><div class="mini-lbl">day streak · best ${P.best}</div></div>
+          <div class="card mini"><div class="mini-num">⚡ ${P.xp}</div><div class="mini-lbl">total XP</div></div>
           <div class="card mini"><div class="mini-num">${learnedItems().length}</div><div class="mini-lbl">words learned</div></div>
           <div class="card mini"><div class="mini-num">${LESSONS.filter(isDone).length}<small>/${LESSONS.length}</small></div><div class="mini-lbl">lessons done</div></div>
         </div>
@@ -726,15 +794,15 @@
         <div class="card list">
           <label class="set-row"><span>🔊 Play voice automatically</span><input type="checkbox" class="switch" data-set="autoplay" ${S.settings.autoplay ? 'checked' : ''}></label>
           <label class="set-row"><span>🎵 Sound effects</span><input type="checkbox" class="switch" data-set="sound" ${S.settings.sound ? 'checked' : ''}></label>
-          ${audioFiles ? `<button class="set-row" data-act="save-audio"><span>📥 ${S.audioSaved ? 'Voice saved for offline ✓' : 'Save voice for offline use'}</span><small>${audioFiles} clips</small></button>` : ''}
+          ${audioFiles ? `<button class="set-row" data-act="save-audio"><span>📥 ${P.audioSaved ? 'Voice saved for offline ✓' : 'Save voice for offline use'}</span><small>${audioFiles} clips</small></button>` : ''}
         </div>
         ${!isStandalone() ? `<div class="card"><div class="card-h">Install on iPhone</div><ol class="steps"><li>Open this page in <b>Safari</b>.</li><li>Tap ${ICON.share} <b>Share</b>.</li><li>Choose <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol><p class="fine">Safari and the Home Screen app keep separate progress, so install it before you build your streak. No sound? Check that your iPhone isn't on silent.</p></div>` : ''}
         <div class="card list">
           <button class="set-row" data-act="backup"><span>Copy backup code</span><span class="chev">›</span></button>
           <button class="set-row" data-act="restore"><span>Restore from backup</span><span class="chev">›</span></button>
-          <button class="set-row danger" data-act="reset"><span>Reset all progress</span><span class="chev">›</span></button>
+          <button class="set-row danger" data-act="reset"><span>Reset ${esc(LANG.name)} progress</span><span class="chev">›</span></button>
         </div>
-        <p class="fine center">Tara! · ${STAGES.length} stages · ${CHAPTERS.length} chapters · ${LESSONS.length} lessons<br>Voices: Microsoft Filipino neural voices (Blessica & Angelo)</p>
+        <p class="fine center">Tara! · ${STAGES.length} stages · ${CHAPTERS.length} chapters · ${LESSONS.length} lessons<br>Voices: ${esc(LANG.tts.credit)}</p>
       </div>`;
   }
 
@@ -743,7 +811,7 @@
   function renderLesson() {
     saveSession();
     const st = L.steps[L.idx];
-    const ch = L.lesson ? L.lesson.chapter : (st.item ? st.item.lesson.chapter : CHAPTERS[1]);
+    const ch = L.lesson ? L.lesson.chapter : (st.item ? st.item.lesson.chapter : CHAPTERS[1] || CHAPTERS[0]);
     app.innerHTML = `<div class="screen lesson" style="${grad(ch)}">
       <header class="lesson-top">
         <button class="icon-btn" data-act="quit" aria-label="Quit lesson">${ICON.x}</button>
@@ -760,7 +828,7 @@
     const p = C.cast[who];
     return `<div class="person">${avatar(who, 'lg')}<div><div class="person-name">${esc(p.name)}</div><div class="person-role">${esc(p.role)}${sub ? ` · ${sub}` : ''}</div></div></div>`;
   }
-  const pairCard = (it) => `<div class="pair-card"><div class="pair"><small>😎 Casual</small><b>${esc(it.pair.casual)}</b>${spk(it.pair.casual, 'f', 'mini')}</div><div class="pair polite"><small>🙏 With elders</small><b>${esc(it.pair.polite)}</b>${spk(it.pair.polite, 'f', 'mini')}</div></div>`;
+  const pairCard = (it) => `<div class="pair-card"><div class="pair"><small>${esc(REG.casualLabel)}</small><b>${esc(it.pair.casual)}</b>${spk(it.pair.casual, 'f', 'mini')}</div><div class="pair polite"><small>${esc(REG.politeLabel)}</small><b>${esc(it.pair.polite)}</b>${spk(it.pair.polite, 'f', 'mini')}</div></div>`;
 
   function stepHTML(st) {
     const it = st.item;
@@ -770,7 +838,7 @@
         return `<div class="intro pop-in">
           <div class="badge-new">✨ ${it.isSentence ? 'New phrase' : 'New word'}</div>
           <div class="intro-card">
-            <div class="big-tl">${esc(it.tl)}</div>
+            <div class="big-tl">${esc(it.target)}</div>
             <div class="big-en">${esc(it.en)}</div>
             ${hasAudio(t) ? `<div class="audio-row">${spk(t, 'f', 'big')}${slowBtn(t)}</div>` : ''}
           </div>
@@ -781,27 +849,27 @@
       }
       case 'mc': {
         const ctxNote = /\(/.test(it.en) ? `<small class="ctx">${esc(it.en.match(/\(([^)]*)\)/)[1])}</small>` : '';
-        const prompt = st.dir === 'en2tl'
+        const prompt = st.dir === 'toTarget'
           ? `How do you say <span class="hl">“${esc(stripParens(it.en) || it.en)}”</span>?${ctxNote}`
-          : `What does <span class="hl">“${esc(it.tl)}”</span> mean? ${spk(itemText(it))}`;
+          : `What does <span class="hl">“${esc(it.target)}”</span> mean? ${spk(itemText(it))}`;
         return `<h2 class="prompt">${prompt}</h2>
-          <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(st.dir === 'en2tl' ? o.tl : o.en)}</span></button>`).join('')}</div>`;
+          <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(st.dir === 'toTarget' ? o.target : o.en)}</span></button>`).join('')}</div>`;
       }
       case 'listen':
         return `<h2 class="prompt">Tap what you hear</h2>
           <div class="listen-box"><button class="listen-btn" data-act="play" data-text="${esc(itemText(it))}" data-voice="f" aria-label="Play">${ICON.speaker}</button>${slowBtn(itemText(it))}</div>
-          <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(o.tl)}</span></button>`).join('')}</div>`;
+          <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(o.target)}</span></button>`).join('')}</div>`;
       case 'build': {
-        const src = st.dir === 'en2tl' ? it.en : it.tl;
-        return `<h2 class="prompt">${st.dir === 'en2tl' ? 'Say this in Tagalog' : 'What does this mean?'}</h2>
-          <div class="bubble-row">${mascot('happy', 'ava-sun')}<div class="bubble">${st.dir === 'tl2en' ? spk(itemText(it), 'f', 'mini') : ''}<span>${esc(src)}</span></div></div>
+        const src = st.dir === 'toTarget' ? it.en : it.target;
+        return `<h2 class="prompt">${st.dir === 'toTarget' ? `Say this in ${esc(LANG.name)}` : 'What does this mean?'}</h2>
+          <div class="bubble-row">${mascot('happy', 'ava-sun')}<div class="bubble">${st.dir === 'toEn' ? spk(itemText(it), 'f', 'mini') : ''}<span>${esc(src)}</span></div></div>
           <div class="answer-line" id="answer">${buildAnswerHTML(st)}</div>
           <div class="bank fresh" id="bank">${buildBankHTML(st)}</div>`;
       }
       case 'pbuild':
-        return `<h2 class="prompt">Make it respectful 🙏</h2>
-          ${personCard(st.person, 'use po')}
-          <div class="casual-line"><small>😎 Casual</small><b>${esc(it.pair.casual)}</b><span>“${esc(stripParens(it.en))}”</span></div>
+        return `<h2 class="prompt">${esc(REG.buildTitle)}</h2>
+          ${personCard(st.person, esc(REG.buildHint))}
+          <div class="casual-line"><small>${esc(REG.casualLabel)}</small><b>${esc(it.pair.casual)}</b><span>“${esc(stripParens(it.en))}”</span></div>
           <p class="hint-line">Say it to ${esc(C.cast[st.person].name)}:</p>
           <div class="answer-line" id="answer">${buildAnswerHTML(st)}</div>
           <div class="bank fresh" id="bank">${buildBankHTML(st)}</div>`;
@@ -809,19 +877,19 @@
         return `<h2 class="prompt">Who are you talking to?</h2>
           ${personCard(st.person)}
           <p class="hint-line">You want to say <b>“${esc(stripParens(it.en))}”</b>. Which fits?</p>
-          <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(o.tl)}</span></button>`).join('')}</div>`;
+          <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(o.target)}</span></button>`).join('')}</div>`;
       case 'type':
-        return `<h2 class="prompt">Write this in Tagalog</h2>
+        return `<h2 class="prompt">Write this in ${esc(LANG.name)}</h2>
           <div class="bubble-row">${mascot('happy', 'ava-sun')}<div class="bubble"><span>${esc(it.en)}</span></div></div>
-          <textarea id="typein" class="typein" rows="2" placeholder="Type in Tagalog…" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="done"></textarea>`;
+          <textarea id="typein" class="typein" rows="2" placeholder="Type in ${esc(LANG.name)}…" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="done"></textarea>`;
       case 'match':
         return `<h2 class="prompt">Match the pairs</h2>
-          <div class="match"><div class="col">${st.left.map((x, i) => matchBtn(x, 'l', i, x.tl)).join('')}</div><div class="col">${st.right.map((x, i) => matchBtn(x, 'r', i, x.en)).join('')}</div></div>`;
+          <div class="match"><div class="col">${st.left.map((x, i) => matchBtn(x, 'l', i, x.target)).join('')}</div><div class="col">${st.right.map((x, i) => matchBtn(x, 'r', i, x.en)).join('')}</div></div>`;
       case 'chat': {
         const p = C.cast[st.chat.with];
         return `<div class="chat">
           <div class="chat-head">${avatar(st.chat.with, 'lg')}<div><div class="chat-title">${esc(st.chat.title)}</div><div class="person-role">${esc(p.name)} · ${esc(p.role)}</div>
-            <div class="chat-badge ${p.elder ? 'po' : 'casual'}">${p.elder ? '🙏 Elder — use po' : '😎 Casual is fine'}</div></div></div>
+            ${REG ? `<div class="chat-badge ${p.elder ? 'po' : 'casual'}">${esc(p.elder ? REG.politeBadge : REG.casualBadge)}</div>` : ''}</div></div>
           <div class="chat-log" id="chatlog"></div>
           <div class="chat-choices" id="choices"></div>
         </div>`;
@@ -831,9 +899,9 @@
   }
 
   function bubbleHTML(m, partner) {
-    const voice = C.voiceOf(m.me ? 'me' : m.who, partner);
-    if (m.me) return `<div class="msg me pop-in"><div class="msg-b"><b>${esc(m.tl)}</b><small>${esc(m.en)}</small></div></div>`;
-    return `<div class="msg them pop-in">${avatar(m.who, 'sm')}<div class="msg-b"><div class="msg-tl"><b>${esc(m.tl)}</b>${spk(m.tl, voice, 'mini')}</div>
+    const voice = voiceOf(m.me ? 'me' : m.who, partner);
+    if (m.me) return `<div class="msg me pop-in"><div class="msg-b"><b>${esc(m.target)}</b><small>${esc(m.en)}</small></div></div>`;
+    return `<div class="msg them pop-in">${avatar(m.who, 'sm')}<div class="msg-b"><div class="msg-tl"><b>${esc(m.target)}</b>${spk(m.target, voice, 'mini')}</div>
       <button class="reveal" data-act="reveal"><small class="blur">${esc(m.en)}</small></button></div></div>`;
   }
 
@@ -847,7 +915,7 @@
 
   function footerHTML(st) {
     if (st.t === 'intro') return `<button class="btn primary wide" data-act="next">Continue</button>`;
-    if (st.t === 'match') return `<div class="hint">Tap a Tagalog word, then its meaning</div>`;
+    if (st.t === 'match') return `<div class="hint">Tap a ${esc(LANG.name)} word, then its meaning</div>`;
     if (st.t === 'chat') return `<div class="hint">Tap a message to see the English · 🔊 to replay</div>`;
     return `<button class="btn primary wide" data-act="check" id="checkBtn" ${canCheck(st) ? '' : 'disabled'}>Check</button>`;
   }
@@ -862,7 +930,7 @@
   function afterStep(st) {
     if (st.t === 'intro') autoplay(itemText(st.item));
     if (st.t === 'listen') setTimeout(() => { if (L && L.steps[L.idx] === st) play(itemText(st.item)); }, 300);
-    if (st.t === 'mc' && st.dir === 'tl2en') autoplay(itemText(st.item));
+    if (st.t === 'mc' && st.dir === 'toEn') autoplay(itemText(st.item));
     if (st.t === 'type') {
       const el = document.getElementById('typein');
       el.addEventListener('input', refreshCheck);
@@ -871,7 +939,7 @@
     }
     if (st.t === 'chat') {
       L.chat = { pos: 0, mistakes: 0, options: null };
-      prefetch(st.chat.lines.map((ln) => [ln.tl, C.voiceOf(ln.me ? 'me' : ln.who, st.chat.with)]));
+      prefetch(st.chat.lines.map((ln) => [ln.target, voiceOf(ln.me ? 'me' : ln.who, st.chat.with)]));
       runChat(L.chat);
     }
   }
@@ -888,14 +956,14 @@
       typing.className = 'msg them typing';
       typing.innerHTML = `${avatar(line.who, 'sm')}<div class="msg-b"><i></i><i></i><i></i></div>`;
       log.appendChild(typing); scrollChat();
-      await wait(600 + Math.min(800, line.tl.length * 12));
+      await wait(600 + Math.min(800, line.target.length * 12));
       if (!alive()) return;
       typing.remove();
       cs.pos++;
       log.insertAdjacentHTML('beforeend', bubbleHTML(line, c.with)); scrollChat(); sfx.pop();
-      const voice = C.voiceOf(line.who, c.with);
-      if (hasAudio(line.tl, voice)) await Promise.race([play(line.tl, voice), wait(7000)]);
-      else await wait(500 + line.tl.length * 30);
+      const voice = voiceOf(line.who, c.with);
+      if (hasAudio(line.target, voice)) await Promise.race([play(line.target, voice), wait(7000)]);
+      else await wait(500 + line.target.length * 30);
       await wait(250);
     }
     if (alive()) {
@@ -904,10 +972,10 @@
     }
   }
   function showChoices(cs, line) {
-    const opts = shuffle([{ tl: line.tl, en: line.en, ok: true }, ...line.wrong.map((x) => ({ ...x, ok: false }))]);
+    const opts = shuffle([{ target: line.target, en: line.en, ok: true }, ...line.wrong.map((x) => ({ ...x, ok: false }))]);
     cs.options = opts;
     const box = document.getElementById('choices');
-    box.innerHTML = `<div class="choices-h">Your turn — what do you say?</div>${opts.map((o, i) => `<button class="choice" data-act="choice" data-i="${i}"><b>${esc(o.tl)}</b><small>${esc(o.en)}</small></button>`).join('')}<div class="why" id="why"></div>`;
+    box.innerHTML = `<div class="choices-h">Your turn — what do you say?</div>${opts.map((o, i) => `<button class="choice" data-act="choice" data-i="${i}"><b>${esc(o.target)}</b><small>${esc(o.en)}</small></button>`).join('')}<div class="why" id="why"></div>`;
     box.classList.remove('slide-up'); void box.offsetWidth; box.classList.add('slide-up');
     scrollChat();
   }
@@ -922,9 +990,9 @@
       document.getElementById('chatlog').insertAdjacentHTML('beforeend', bubbleHTML(line, st.chat.with));
       scrollChat(); sfx.ok();
       L.combo++; L.bestCombo = Math.max(L.bestCombo, L.combo);
-      const voice = C.voiceOf('me', st.chat.with);
+      const voice = voiceOf('me', st.chat.with);
       const go = () => { if (L && L.chat === cs) runChat(cs); };
-      if (hasAudio(line.tl, voice)) Promise.race([play(line.tl, voice), wait(7000)]).then(() => wait(200)).then(go);
+      if (hasAudio(line.target, voice)) Promise.race([play(line.target, voice), wait(7000)]).then(() => wait(200)).then(go);
       else wait(500).then(go);
     } else {
       cs.mistakes++; L.mistakes++; L.combo = 0; sfx.bad();
@@ -941,7 +1009,7 @@
   // ---------- checking ----------
   function gradeTyped(item, input) {
     const n = norm(input);
-    const answers = [item.tl, ...(item.alt || [])].map(norm);
+    const answers = [item.target, ...(item.alt || [])].map(norm);
     if (answers.includes(n)) return { ok: true };
     for (const a of answers) {
       const tol = a.length >= 12 ? 2 : a.length >= 5 ? 1 : 0;
@@ -963,29 +1031,27 @@
       if (!ok) btns[right].classList.add('right');
       if (st.t === 'register') {
         const p = C.cast[st.person];
-        note = st.answer === 'polite'
-          ? `${esc(p.name)} is ${esc(p.role)} — use <b>po</b>${/kayo|ninyo|inyo/.test(st.item.pair.polite) ? ' and <b>kayo / ninyo</b>' : ''}.`
-          : `${esc(p.name)} is ${esc(p.role)} — casual is natural. Po would sound too formal.`;
+        note = REG.why(st.answer, esc(p.name), esc(p.role), st.item.pair.polite);
       }
-      if (st.t === 'listen') note = `<b>${esc(st.item.tl)}</b> = ${esc(st.item.en)}`;
+      if (st.t === 'listen') note = `<b>${esc(st.item.target)}</b> = ${esc(st.item.en)}`;
     } else if (st.t === 'build' || st.t === 'pbuild') {
       ok = st.accepted.includes(norm(L.built.map((i) => st.tiles[i]).join(' ')));
-      if (st.t === 'pbuild' && ok) note = 'Po in the right place! 🙏';
+      if (st.t === 'pbuild' && ok) note = esc(REG.buildDone);
     } else if (st.t === 'type') {
       const el = document.getElementById('typein');
       const r = gradeTyped(st.item, el.value);
       ok = r.ok;
-      if (r.typo) note = `Watch the spelling: <b>${esc(st.item.tl)}</b>`;
+      if (r.typo) note = `Watch the spelling: <b>${esc(st.item.target)}</b>`;
       el.blur(); el.readOnly = true;
     }
     answer(st, ok, note);
   }
   function correctAnswerOf(st) {
     const it = st.item;
-    if ((st.t === 'mc' || st.t === 'build') && st.dir === 'tl2en') return it.en;
+    if ((st.t === 'mc' || st.t === 'build') && st.dir === 'toEn') return it.en;
     if (st.t === 'register') return it.pair[st.answer];
     if (st.t === 'pbuild') return it.pair.polite;
-    return it.tl;
+    return it.target;
   }
 
   function answer(st, ok, note) {
@@ -1000,7 +1066,7 @@
     let body = '';
     if (!ok) {
       const ans = correctAnswerOf(st);
-      const audioText = (st.t === 'mc' || st.t === 'build') && st.dir === 'tl2en' ? itemText(st.item) : (ans === st.item.tl ? itemText(st.item) : ans);
+      const audioText = (st.t === 'mc' || st.t === 'build') && st.dir === 'toEn' ? itemText(st.item) : (ans === st.item.target ? itemText(st.item) : ans);
       body = `<div class="fb-sub">Correct answer:</div><div class="fb-ans">${esc(ans)} ${spk(audioText, 'f', 'mini')}</div>`;
       if (note) body += `<div class="fb-sub">${note}</div>`;
     } else if (note) body = `<div class="fb-sub">${note}</div>`;
@@ -1010,9 +1076,9 @@
       <button class="btn ${ok ? 'green' : 'red'} wide" data-act="next" id="nextBtn">${ok ? 'Continue' : 'Got it'}</button>
     </div>`;
     if (!ok && (st.t === 'build' || st.t === 'pbuild')) app.querySelector('.answer-line')?.classList.add('shake');
-    // After a correct answer, hear the Tagalog once more.
+    // After a correct answer, hear it once more in the language being learned.
     if (ok && st.item && ['build', 'pbuild', 'type', 'register'].includes(st.t)) {
-      const text = st.t === 'register' ? st.item.pair[st.answer] : st.t === 'pbuild' ? st.item.pair.polite : (st.dir === 'tl2en' ? null : itemText(st.item));
+      const text = st.t === 'register' ? st.item.pair[st.answer] : st.t === 'pbuild' ? st.item.pair.polite : (st.dir === 'toEn' ? null : itemText(st.item));
       if (text) autoplay(text);
     }
   }
@@ -1059,7 +1125,7 @@
   function renderResult() {
     const mm = Math.floor(R.secs / 60), ss = String(R.secs % 60).padStart(2, '0');
     const title = R.mode === 'lesson' || R.mode === 'replay' ? 'Lesson complete!' : 'Practice complete!';
-    const msg = R.acc === 100 ? 'Perpekto! A perfect run.' : R.acc >= 80 ? "Ang galing mo! You're doing great." : "Kaya mo 'yan! You've got this — practice makes it stick.";
+    const msg = R.acc === 100 ? LANG.ui.perfect : R.acc >= 80 ? LANG.ui.good : LANG.ui.keepGoing;
     const nl = nextLesson();
     app.innerHTML = `<div class="screen result" style="${R.lesson ? grad(R.lesson.chapter) : '--g1:#DFEBFA;--g2:#5A88CF'}">
       <div class="result-body">
@@ -1072,8 +1138,8 @@
           <div class="rs"><div class="rs-h">Time</div><div class="rs-v">⏱ ${mm}:${ss}</div></div>
         </div>
         ${R.firstToday ? `<div class="streak-up"><span class="big-flame">🔥</span><div><b>${R.streak} day streak!</b><br><small>${R.streak === 1 ? 'Come back tomorrow to keep it going.' : 'Keep it up — see you tomorrow!'}</small></div></div>` : ''}
-        ${R.goalReached ? '<div class="streak-up"><span class="big-flame">🎉</span><div><b>Daily goal reached!</b><br><small>Salamat for showing up today.</small></div></div>' : ''}
-        ${R.learned.length ? `<div class="learned"><div class="learned-h">New words — tap to hear</div><div class="chips">${R.learned.map((i) => `<button class="chip" data-act="play" data-text="${esc(itemText(i))}" data-voice="f">${esc(i.tl)}</button>`).join('')}</div></div>` : ''}
+        ${R.goalReached ? `<div class="streak-up"><span class="big-flame">🎉</span><div><b>Daily goal reached!</b><br><small>${esc(LANG.ui.goalThanks)}</small></div></div>` : ''}
+        ${R.learned.length ? `<div class="learned"><div class="learned-h">New words — tap to hear</div><div class="chips">${R.learned.map((i) => `<button class="chip" data-act="play" data-text="${esc(itemText(i))}" data-voice="f">${esc(i.target)}</button>`).join('')}</div></div>` : ''}
       </div>
       <footer class="footer result-foot">
         ${nl && R.mode === 'lesson' ? `<button class="btn primary wide" data-act="start" data-l="${nl.index}">Next lesson</button><button class="btn ghost wide" data-act="home">Back</button>` : '<button class="btn primary wide" data-act="home">Continue</button>'}
@@ -1136,11 +1202,11 @@
       <button class="btn ghost wide" data-act="restart" data-l="${l.index}">Start over</button>`;
     else if (done) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Practice again · +12 XP</button>`;
     else if (cur) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Start lesson · +20 XP</button>`;
-    else btns = `<p class="fine center">Lessons build on each other, but you can jump ahead if you already know some Tagalog.</p>
+    else btns = `<p class="fine center">Lessons build on each other, but you can jump ahead if you already know some ${esc(LANG.name)}.</p>
       <button class="btn primary wide" data-act="start" data-l="${l.index}">Jump ahead</button>`;
     sheet(`<div class="sheet-head"><div class="sheet-emoji">${l.chapter.emoji}</div><div><div class="eyebrow">Chapter ${l.chapter.index + 1} · Lesson ${l.num}</div><h3>${esc(l.title)}</h3></div></div>
-      ${words.length ? `<div class="sheet-label">Words · tap to hear</div><div class="chips">${words.map((w) => `<button class="chip" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.tl)}</button>`).join('')}</div>` : ''}
-      ${sents.length ? `<div class="sheet-label">Phrases</div><div class="chips">${sents.slice(0, 5).map((w) => `<button class="chip soft" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.tl)}</button>`).join('')}</div>` : ''}
+      ${words.length ? `<div class="sheet-label">Words · tap to hear</div><div class="chips">${words.map((w) => `<button class="chip" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.target)}</button>`).join('')}</div>` : ''}
+      ${sents.length ? `<div class="sheet-label">Phrases</div><div class="chips">${sents.slice(0, 5).map((w) => `<button class="chip soft" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.target)}</button>`).join('')}</div>` : ''}
       ${l.chat ? `<div class="sheet-chat">${avatar(l.chat.with, 'sm')}<span>Ends with a conversation: <b>${esc(l.chat.title)}</b></span></div>` : ''}
       ${btns}`, grad(l.chapter));
   }
@@ -1150,10 +1216,10 @@
       <button class="btn primary wide" data-act="close-sheet">Got it</button>`, ch ? grad(ch) : '--g1:#DFEBFA;--g2:#5A88CF');
   }
   function wordSheet(it) {
-    const r = S.items[it.id];
+    const r = P.items[it.id];
     const t = itemText(it);
     sheet(`<div class="word-detail">
-        <div class="big-tl">${esc(it.tl)}</div><div class="big-en">${esc(it.en)}</div>
+        <div class="big-tl">${esc(it.target)}</div><div class="big-en">${esc(it.en)}</div>
         ${hasAudio(t) ? `<div class="audio-row">${spk(t, 'f', 'big')}${slowBtn(t)}</div>` : ''}
         ${it.pair ? pairCard(it) : ''}
         ${it.alt ? `<div class="fine">Also: ${it.alt.map(esc).join(', ')}</div>` : ''}
@@ -1185,10 +1251,12 @@
   function doRestore() {
     try {
       const data = JSON.parse(decodeURIComponent(escape(atob(document.getElementById('restorein').value.trim()))));
-      if (!data || data.v !== 2) throw new Error('bad');
-      const d = defaults();
-      S = Object.assign(d, data, { settings: Object.assign(d.settings, data.settings || {}) });
-      save(); closeSheet(); render();
+      if (data && data.v === 3) S = tidy(data);
+      else if (data && data.v === 2) {   // a backup from an older version: it only holds Tagalog progress
+        const old = fromV2(data);
+        S.settings = old.settings; S.langs.tl = old.langs.tl;
+      } else throw new Error('bad');
+      openLang(); save(); closeSheet(); render();
     } catch (e) { document.getElementById('restoreErr').textContent = 'That code doesn’t look right. Make sure you pasted all of it.'; }
   }
   async function saveAudio(btn) {
@@ -1199,11 +1267,11 @@
     await Promise.all(Array.from({ length: 6 }, async () => {
       while (q.length) {
         const id = q.pop();
-        try { await fetch(`audio/${id}.mp3`); } catch (e) { /* offline */ }
+        try { await fetch(`${BASE}audio/${id}.mp3`); } catch (e) { /* offline */ }
         n++; if (n % 10 === 0) label.textContent = `📥 Saving voice… ${Math.round((n / ids.length) * 100)}%`;
       }
     }));
-    S.audioSaved = true; save();
+    P.audioSaved = true; save();
     label.textContent = '📥 Voice saved for offline ✓'; btn.disabled = false;
   }
 
@@ -1240,7 +1308,7 @@
         app.querySelectorAll('.opt').forEach((b, i) => b.classList.toggle('sel', i === L.sel));
         refreshCheck();
         const st = L.steps[L.idx];
-        if (st.t === 'register') play(st.options[L.sel].tl);
+        if (st.t === 'register') play(st.options[L.sel].target);
         break;
       }
       case 'tile': case 'untile': {
@@ -1266,8 +1334,8 @@
       case 'backup': doBackup(); break;
       case 'restore': restoreSheet(); break;
       case 'do-restore': doRestore(); break;
-      case 'reset': confirmSheet('Reset all progress?', 'This deletes your streak, XP and learned words on this device. It can’t be undone (unless you have a backup code).', 'Reset everything', 'confirm-reset', true); break;
-      case 'confirm-reset': S = defaults(); save(); closeSheet(); tab = 'home'; view = 'home'; render(); break;
+      case 'reset': confirmSheet(`Reset ${LANG.name} progress?`, `This deletes your ${LANG.name} streak, XP and learned words on this device. It can’t be undone (unless you have a backup code).`, 'Reset', 'confirm-reset', true); break;
+      case 'confirm-reset': S.langs[LANG.id] = langDefaults(); openLang(); save(); closeSheet(); tab = 'home'; view = 'home'; render(); break;
     }
   });
 
@@ -1297,5 +1365,6 @@
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   }
 
-  window.__tara = { get state() { return S; }, get session() { return L; }, ITEMS, LESSONS, CHAPTERS, C };
+  // for tools/playtest.js
+  window.__tara = { get state() { return S; }, get progress() { return P; }, get session() { return L; }, savedFor, ITEMS, LESSONS, CHAPTERS, C, LANG };
 })();
