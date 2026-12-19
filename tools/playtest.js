@@ -41,6 +41,13 @@
         click(document.querySelectorAll('.opt')[i]); click(document.getElementById('checkBtn'));
         return st.t;
       }
+      case 'gap': {
+        let i = st.options.indexOf(st.answer);
+        if (wrong) i = (i + 1) % st.options.length;
+        click(document.querySelectorAll('.opt')[i]); click(document.getElementById('checkBtn'));
+        if (!wrong && document.querySelector('.fb.bad')) return 'ERROR correct gap marked wrong: ' + text(st.item);
+        return 'gap';
+      }
       case 'build': case 'pbuild': {
         const target = st.t === 'pbuild' ? st.item.pair.polite : (toTarget(st) ? text(st.item) : st.item.en);
         const words = target.replace(/\s*\([^)]*\)/g, '').split(/\s+/).map(norm).filter(Boolean);

@@ -1,6 +1,6 @@
 # Tara! — Learn Tagalog, Serbian and Albanian
 
-A web app for learning everyday, spoken languages from English, with real voices, formal-vs-casual practice (Tagalog po & opo, Serbian ti & Vi, Albanian ti & ju) and short conversations with family and locals. It works offline and can be added to the iPhone Home Screen, where it opens full screen like a normal app.
+A web app for learning everyday, spoken languages from English or German, with real voices, formal-vs-casual practice (Tagalog po & opo, Serbian ti & Vi, Albanian ti & ju) and short conversations with family and locals. It works offline and can be added to the iPhone Home Screen, where it opens full screen like a normal app.
 
 | Language | Levels | Course |
 | --- | --- | --- |
@@ -23,7 +23,9 @@ The learning engine knows nothing about any one language; each language is a fol
 | `languages/tl/language.js` | Tagalog settings: voices, po & opo rules, greetings and other little phrases |
 | `languages/tl/course.js` | **All the Tagalog lessons**: stages, chapters, lessons, words, conversations, tips |
 | `languages/tl/audio/` | Tagalog voice recordings (`*.mp3`) and `index.js`, which maps each phrase to its file |
-| `languages/sr/`, `languages/sq/` | The same three parts for Serbian and Albanian |
+| `languages/tl/de.js` | The German for every English text of the Tagalog course |
+| `languages/sr/`, `languages/sq/` | The same parts for Serbian and Albanian |
+| `languages/de.js` | The app's own texts (buttons, menus, messages) in German |
 | `tools/build_audio.mjs` | Makes the voice recordings for a language |
 | `tools/check_course.mjs` | Checks a language before publishing |
 | `tools/check_translations.py`, `tools/export_phrases.mjs` | Second opinion on every phrase from a translation model |
@@ -97,6 +99,20 @@ node tools/build_audio.mjs tl
 It only records new phrases and removes recordings that are no longer used. Add `--dry` to see what it would do without changing anything.
 
 If the voice says a word wrong, add a respelling to `tts.respell` in `language.js` (for example `Oo` is recorded as "Oh-oh" so it sounds like "OH-oh"). Only the recording changes; the app still shows the normal spelling. Then run the build again.
+
+## Learning from German
+
+Everyone chooses whether they learn from English or German: on the first screen of the setup, or later under **Me → Learn from**. A new install follows the phone's language; progress saved before this choice existed stays English. It is saved once for the whole app (`settings.ui`), and switching reloads the app on the same screen. For testing, `?ui=de` or `?ui=en` in the address overrides it.
+
+Courses are written in English. When German is chosen, `boot.js` also loads `languages/de.js` (the app's texts) and `languages/<id>/de.js` (that course), and the app swaps each English text for its German one. Each German file is a list of `"English text": "German text"`. A list gives other correct German answers too, which the word-tile exercise accepts: `"Thank you": ["Danke", "Dankeschön"]`. `register.why` and `register.drillSub` are functions, so their German versions go in the second argument of `addGerman`.
+
+A text with no German stays English. `node tools/check_course.mjs <id>` lists the ones missing, and in the browser `__tara.missing` shows those used on screen. When you change or add an English text in a course, add its German too.
+
+## Exercises
+
+New words and phrases come with an introduction, then a mix of exercises: pick the meaning (both ways), listen and pick, build the sentence from word tiles (both ways), type it, fill in the missing word, match pairs, formal or casual, and a short conversation at the end of a lesson. Sentence lessons rotate through the exercise types, so no lesson is mostly one kind, at any level.
+
+At the end of each lesson, **Your mistakes** lists every answer that was wrong, with the right answer, what you answered and why. **Practice these again** starts a short review of just those.
 
 ## Checking translations
 

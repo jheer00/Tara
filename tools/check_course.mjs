@@ -14,7 +14,7 @@ const err = (m) => errors.push(m), warn = (m) => warnings.push(m);
 const str = (v) => typeof v === 'string' && v.trim().length > 0;
 
 let lang;
-try { lang = loadLanguage(id, { withAudio: true }); } catch (e) { console.error('Could not load:', e.message); process.exit(1); }
+try { lang = loadLanguage(id, { withAudio: true, withGerman: true }); } catch (e) { console.error('Could not load:', e.message); process.exit(1); }
 const { kit, language: L, course: C, audio, registry, dir } = lang;
 
 // ---------- language.js ----------
@@ -140,6 +140,36 @@ else {
   const used = new Set(Object.values(audio));
   const extra = fs.readdirSync(audioDir).filter((f) => f.endsWith('.mp3') && !used.has(f.slice(0, -4)));
   if (extra.length) warn(`${extra.length} audio files are no longer used — the next build removes them`);
+}
+
+// ---------- German (languages/<id>/de.js) ----------
+// Every English text a learner sees should have a German version; without one it shows in English.
+const DE = kit.de || {};
+if (!fs.existsSync(path.join(dir, 'de.js'))) warn(`no German yet (languages/${id}/de.js) — with German chosen, this course shows in English`);
+else {
+  const texts = new Set();
+  const add = (v) => { if (str(v)) texts.add(v); };
+  Object.values(cast).forEach((p) => add(p.role));
+  add(C.guide.title); C.guide.tips.forEach((x) => { add(x.h); add(x.p); });
+  (C.stages || []).forEach((sg) => { add(sg.en); add(sg.about); sg.chapters.forEach((ch) => {
+    add(ch.en); add(ch.goal); (ch.tips || []).forEach((x) => { add(x.h); add(x.p); });
+    ch.lessons.forEach((l) => {
+      add(l.title); l.items.forEach((it) => { add(it.en); add(it.note); });
+      if (l.chat) { add(l.chat.title); l.chat.lines.forEach((ln) => { add(ln.en); (ln.wrong || []).forEach((w) => { add(w.en); add(w.why); }); }); }
+    });
+  }); });
+  add(L.name); add(L.tts.credit);
+  [...L.ui.praise, ...L.ui.oops].forEach((p) => add(p[1])); L.ui.greetings.forEach((g) => add(g.en));
+  ['perfect', 'good', 'keepGoing', 'goalThanks'].forEach((k) => add(L.ui[k]));
+  (L.guides || []).forEach((gd) => { add(gd.title); add(gd.sub); });
+  if (REG) ['name', 'casualLabel', 'politeLabel', 'politeBadge', 'casualBadge', 'tag', 'drillTitle', 'buildTitle', 'buildHint', 'buildDone'].forEach((k) => add(REG[k]));
+  const missing = [...texts].filter((x) => DE[x] === undefined);
+  missing.slice(0, 10).forEach((x) => warn(`no German for "${x}"`));
+  if (missing.length > 10) warn(`…in total ${missing.length} texts have no German`);
+  for (const [k, v] of Object.entries(DE)) {
+    if (Array.isArray(v) ? !v.length || !v.every(str) : !str(v)) err(`German for "${k}" is empty`);
+  }
+  if (REG && !(kit.deLanguage.register && kit.deLanguage.register.why)) warn('no German register.why in de.js — the formal/casual explanation shows in English');
 }
 
 // levels: a learner must be able to start somewhere

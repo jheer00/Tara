@@ -13,6 +13,57 @@
   const INTERVALS = [0, 1, 2, 4, 8, 16, 32]; // review spacing in days, by strength level
   const MAX_BOX = INTERVALS.length - 1;
 
+  // ---------- the language you learn from: English or German ----------
+  // Courses are written in English. With German chosen (Tara.ui, set by boot.js) every English text the
+  // learner sees is swapped for its German version from K.de when the app starts; anything without a German
+  // version stays English (and is listed in __tara.missing, for checking).
+  const DE = T.ui === 'de';
+  const MISSING = new Set();
+  const german = (s) => { const v = K.de[s]; if (v === undefined) { MISSING.add(s); return s; } return v; };
+  // t(): the app's own words. {name} is filled in from vars.
+  const t = (s, vars) => {
+    let r = DE ? german(s) : s;
+    if (Array.isArray(r)) r = r[0];
+    return vars ? r.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m)) : r;
+  };
+  const q = (s) => (DE ? `„${s}“` : `“${s}”`);   // quotation marks
+  if (DE) toGerman();
+  function toGerman() {
+    const swap = (o, k) => { if (o && typeof o[k] === 'string' && o[k]) { const v = german(o[k]); o[k] = Array.isArray(v) ? v[0] : v; } };
+    for (const k in C.cast) swap(C.cast[k], 'role');
+    swap(C.guide, 'title'); C.guide.tips.forEach((x) => { swap(x, 'h'); swap(x, 'p'); });
+    C.stages.forEach((sg) => {
+      swap(sg, 'en'); swap(sg, 'about');
+      sg.chapters.forEach((ch) => {
+        swap(ch, 'en'); swap(ch, 'goal'); ch.tips.forEach((x) => { swap(x, 'h'); swap(x, 'p'); });
+        ch.lessons.forEach((l) => {
+          swap(l, 'title');
+          l.items.forEach((it) => {
+            // the German meaning, plus other German ways to say it (accepted when building the sentence)
+            const v = german(it.en);
+            it.en = Array.isArray(v) ? v[0] : v;
+            it.enAlt = Array.isArray(v) ? v.slice(1) : undefined;
+            swap(it, 'note');
+          });
+          if (l.chat) {
+            swap(l.chat, 'title');
+            l.chat.lines.forEach((ln) => { swap(ln, 'en'); (ln.wrong || []).forEach((w) => { swap(w, 'en'); swap(w, 'why'); }); });
+          }
+        });
+      });
+    });
+    swap(LANG, 'name'); swap(LANG.tts, 'credit');
+    const ui = LANG.ui;
+    [...ui.praise, ...ui.oops].forEach((pr) => { const v = german(pr[1]); pr[1] = Array.isArray(v) ? v[0] : v; });
+    ui.greetings.forEach((g) => swap(g, 'en'));
+    ['perfect', 'good', 'keepGoing', 'goalThanks'].forEach((k) => swap(ui, k));
+    (LANG.guides || []).forEach((gd) => { swap(gd, 'title'); swap(gd, 'sub'); });
+    if (LANG.register) {
+      ['name', 'casualLabel', 'politeLabel', 'politeBadge', 'casualBadge', 'tag', 'drillTitle', 'buildTitle', 'buildHint', 'buildDone'].forEach((k) => swap(LANG.register, k));
+      Object.assign(LANG.register, K.deLanguage.register || {});
+    }
+  }
+
   const PRAISE = LANG.ui.praise, OOPS = LANG.ui.oops;
 
   // ---------- utilities ----------
@@ -70,7 +121,7 @@
     return { done: {}, items: {}, xp: 0, xpDays: {}, streak: 0, best: 0, lastDay: null, sessions: 0, saved: {}, audioSaved: false, plan: null };
   }
   function defaults() {
-    return { v: 3, active: LANG.id, settings: { goal: 30, sound: true, autoplay: true, theme: 'auto' }, installDismissed: false, langs: {} };
+    return { v: 3, active: LANG.id, settings: { goal: 30, sound: true, autoplay: true, theme: 'auto', ui: T.ui || 'en' }, installDismissed: false, langs: {} };
   }
   // Versions before December 2026 (v2) kept one course's progress at the top level. It was always Tagalog.
   function fromV2(old) {
@@ -85,7 +136,7 @@
   // Fills in anything missing from a saved record.
   function tidy(data) {
     const d = defaults();
-    const out = Object.assign(d, data, { settings: Object.assign(d.settings, data.settings || {}), langs: Object.assign({}, data.langs) });
+    const out = Object.assign(d, data, { settings: Object.assign(d.settings, { ui: 'en' }, data.settings || {}), langs: Object.assign({}, data.langs) });   // records from before German stay English
     for (const id in out.langs) out.langs[id] = Object.assign(langDefaults(), out.langs[id]);
     return out;
   }
@@ -125,11 +176,11 @@
   // Chosen per language when you start it (and changed any time in Me). Stored as P.plan = { level: 1–4,
   // focus: [goal ids] }. The level moves easier chapters to "what you probably know"; topic goals put the
   // matching chapters first; "skills" and "refresh" change how lessons and reviews work. Nothing is ever hidden.
-  const LEVELS = K.LEVELS;
+  const LEVELS = K.LEVELS.map((lv) => ({ ...lv, title: t(lv.title), sub: t(lv.sub) }));
   const levelOf = (ch) => ch.level || 1;
   const hasLevel = (n) => CHAPTERS.some((ch) => levelOf(ch) === n);          // otherwise "coming soon" here
   const hasLessonsFor = (f) => f.how || CHAPTERS.some((ch) => (ch.focus || []).includes(f.id));   // else "lessons coming soon"
-  const FOCUSES = K.FOCUSES;
+  const FOCUSES = K.FOCUSES.map((f) => ({ ...f, title: t(f.title), sub: t(f.sub) }));
   // Plans saved by earlier versions: rename retired goal ids, drop unknown ones, keep the level in range.
   function fixPlan(p) {
     if (!p) return null;
@@ -269,9 +320,9 @@
   const autoplay = (text, voice) => { if (S.settings.autoplay) play(text, voice); };
 
   const spk = (text, voice = 'f', cls = '') => (hasAudio(text, voice)
-    ? `<button class="spk ${cls}" data-act="play" data-text="${esc(text)}" data-voice="${voice}" aria-label="Listen">${ICON.speaker}</button>` : '');
+    ? `<button class="spk ${cls}" data-act="play" data-text="${esc(text)}" data-voice="${voice}" aria-label="${t('Listen')}">${ICON.speaker}</button>` : '');
   const slowBtn = (text, voice = 'f') => (hasAudio(text, voice)
-    ? `<button class="spk slow" data-act="play" data-slow="1" data-text="${esc(text)}" data-voice="${voice}" aria-label="Listen slowly">🐢</button>` : '');
+    ? `<button class="spk slow" data-act="play" data-slow="1" data-text="${esc(text)}" data-voice="${voice}" aria-label="${t('Listen slowly')}">🐢</button>` : '');
 
   // ---------- sound effects (generated) ----------
   function tone(freqs, dur = 0.12, type = 'sine', gap = 0.09, vol = 0.12) {
@@ -360,7 +411,7 @@
   }
   function tokens(str, lang) {
     const toks = stripParens(str).split(/\s+/).map((x) => x.replace(/[.,!?¿¡"“”]/g, '')).filter(Boolean);
-    if (toks.length && !(lang === 'en' && /^I($|')/.test(toks[0]))) toks[0] = toks[0].charAt(0).toLowerCase() + toks[0].slice(1);
+    if (toks.length && !(lang === 'en' && (DE || /^I($|')/.test(toks[0])))) toks[0] = toks[0].charAt(0).toLowerCase() + toks[0].slice(1);
     return toks;
   }
   function tilesFor(answerText, lang, avoid, extraFrom, want) {
@@ -416,12 +467,39 @@
     return { t: 'pbuild', item, person, tiles, accepted: [norm(polite)] };
   }
   const typeable = (it) => !it.isSentence || tokens(it.target, 'target').length <= 4;
+  // Fill the gap: one word of a sentence is missing; pick it from four. The meaning is shown as a hint.
+  const PUNCT = /^([¿¡"“«(]*)(.*?)([.,!?:;"”»)]*)$/;
+  function mkGap(item, pool) {
+    const words = stripParens(item.target).split(/\s+/);
+    if (words.length < 3) return null;
+    const cands = words.map((w, i) => ({ i, core: w.match(PUNCT)[2] })).filter((c) => c.core.length >= 3);
+    if (!cands.length) return null;
+    cands.sort((a, b) => b.core.length - a.core.length);
+    const gap = pick(cands.slice(0, 3));
+    const ans = gap.core, cap = /^\p{Lu}/u.test(ans) && gap.i > 0;   // a name stays capitalised
+    const inSentence = new Set(words.map((w) => norm(w)));
+    const seen = new Set([norm(ans)]), out = [];
+    const from = shuffle(pool.filter((p) => p !== item)).concat(shuffle(ALL));
+    for (const c of from) {
+      if (out.length >= 3) break;
+      for (const tk of shuffle(tokens(c.target, 'target'))) {
+        const n = norm(tk);
+        if (tk.length < 3 || seen.has(n) || inSentence.has(n)) continue;
+        seen.add(n); out.push(cap || gap.i === 0 ? tk.charAt(0).toUpperCase() + tk.slice(1) : tk.toLowerCase());
+        break;
+      }
+    }
+    if (out.length < 3) return null;
+    return { t: 'gap', item, words, gi: gap.i, answer: ans, options: shuffle([ans, ...out]) };
+  }
 
   function randomStep(it, pool) {
     const opts = [];
     const more = hasFocus('skills') ? 2 : 1;   // "Improve my language skills": more typing and sentence building
     if (it.isSentence) {
-      opts.push(() => mkBuild(it, 'toEn', pool), ...Array(more).fill(() => mkBuild(it, 'toTarget', pool)));
+      opts.push(() => mkBuild(it, 'toEn', pool), ...Array(more).fill(() => mkBuild(it, 'toTarget', pool)),
+        () => mkMC(it, 'toEn', pool), () => mkMC(it, 'toTarget', pool), () => mkGap(it, pool) || mkMC(it, 'toEn', pool));
+      if (hasAudio(itemText(it))) opts.push(() => mkListen(it, pool));
       if (typeable(it)) opts.push(...Array(more).fill(() => mkType(it)));
     } else {
       opts.push(() => mkMC(it, 'toTarget', pool), () => mkMC(it, 'toEn', pool), ...Array(more).fill(() => mkType(it)));
@@ -438,6 +516,7 @@
       case 'type': return mkType(st.item);
       case 'register': return mkRegister(st.item);
       case 'pbuild': return mkPBuild(st.item, pool);
+      case 'gap': return mkGap(st.item, pool) || mkBuild(st.item, 'toTarget', pool);
     }
     return null;
   }
@@ -457,10 +536,19 @@
         steps.push(mkMatch(seen, pool.filter((p) => !l.items.includes(p) || seen.includes(p))));
       }
     });
-    sents.forEach((s) => {
+    // Sentences: a different kind of exercise each time, so a lesson of phrases isn't all word tiles.
+    const sentFirst = [
+      (s) => mkBuild(s, 'toTarget', pool),
+      (s) => mkMC(s, 'toEn', pool),
+      (s) => mkGap(s, pool) || mkBuild(s, 'toTarget', pool),
+      (s) => (hasAudio(itemText(s)) ? mkListen(s, pool) : mkMC(s, 'toTarget', pool)),
+      (s) => mkMC(s, 'toTarget', pool)
+    ];
+    const start = Math.floor(Math.random() * 2);
+    sents.forEach((s, i) => {
       if (words.length < 3 && !refresh) steps.push({ t: 'intro', item: s });
-      steps.push(mkBuild(s, 'toTarget', pool));
-      if (skills) steps.push(mkBuild(s, 'toEn', pool));
+      steps.push(sentFirst[(start + i) % sentFirst.length](s));
+      if (skills) steps.push(i % 2 ? mkBuild(s, 'toEn', pool) : mkBuild(s, 'toTarget', pool));
     });
     shuffle(l.items.filter((i) => i.pair)).slice(0, 3).forEach((it, i) => steps.push(i % 2 ? mkPBuild(it, pool) : mkRegister(it)));
     const review = sample(words, Math.min(3, words.length)).map((w, i) => {
@@ -468,8 +556,16 @@
       if (i === 1) return skills ? mkType(w) : mkMC(w, 'toEn', pool);
       return hasAudio(itemText(w)) ? mkListen(w, pool) : mkMC(w, 'toEn', pool);
     });
-    steps.push(...shuffle(review));
-    if (sents.length) steps.push(mkBuild(pick(sents), 'toEn', pool));
+    // Then sentences again, harder: build, translate back, type the short ones, fill a gap.
+    const sentLater = [
+      (s) => mkBuild(s, 'toTarget', pool),
+      (s) => mkBuild(s, 'toEn', pool),
+      (s) => (typeable(s) ? mkType(s) : mkGap(s, pool) || mkBuild(s, 'toEn', pool)),
+      (s) => mkGap(s, pool) || mkMC(s, 'toTarget', pool)
+    ];
+    const again = shuffle(sents).slice(0, Math.min(sents.length, words.length >= 3 ? 2 : 4))
+      .map((s, i) => sentLater[i % sentLater.length](s));
+    steps.push(...shuffle([...review, ...again]));
     if (words.length >= 3) steps.push(mkMatch(shuffle(words), pool));
     if (l.chat) steps.push({ t: 'chat', chat: l.chat });
     return { steps, pool };
@@ -519,7 +615,7 @@
     P.saved[L.lesson.id] = {
       mode: L.mode, idx: L.idx, orig: L.orig, progress: L.progress, correct: L.correct, mistakes: L.mistakes,
       bestCombo: L.bestCombo, res: L.res, secs: Math.round((Date.now() - L.start) / 1000), at: Date.now(),
-      steps: pack(L.steps), pool: pack(L.pool)
+      steps: pack(L.steps), pool: pack(L.pool), wrong: pack(L.wrong)
     };
     save();
   }
@@ -542,7 +638,7 @@
     let plan, resumed = null;
     if (mode === 'lesson' && lesson) {
       const sv = savedFor(lesson);
-      if (sv && !fresh) { try { resumed = Object.assign({}, sv, { steps: unpack(sv.steps), pool: unpack(sv.pool) }); } catch (e) { resumed = null; } }
+      if (sv && !fresh) { try { resumed = Object.assign({}, sv, { steps: unpack(sv.steps), pool: unpack(sv.pool), wrong: unpack(sv.wrong || []) }); } catch (e) { resumed = null; } }
       if (!resumed) delete P.saved[lesson.id];
     }
     if (resumed) { mode = resumed.mode; plan = resumed; }
@@ -553,6 +649,11 @@
       if (items.length < 2) return;
       const pool = uniqById([...items, ...learnedItems()]);
       plan = { steps: shuffle(items.flatMap((it) => [mkRegister(it), mkPBuild(it, pool)])).slice(0, 12), pool };
+    } else if (mode === 'mistakes') {
+      const items = uniqById(lesson || []);
+      if (!items.length) return;
+      lesson = null;
+      plan = planReview(shuffle(items.length < 6 ? [...items, ...items] : items).slice(0, 12), learnedItems());   // each mistake twice, in different ways
     } else if (mode === 'listen') {
       const items = reviewItems(10, (it) => !it.isSentence && hasAudio(itemText(it)));
       if (items.length < 4) return;
@@ -565,13 +666,13 @@
     }
     L = {
       mode, lesson, steps: plan.steps, pool: plan.pool, idx: 0, orig: plan.steps.length,
-      progress: 0, correct: 0, mistakes: 0, combo: 0, bestCombo: 0, res: {}, start: Date.now(),
+      progress: 0, correct: 0, mistakes: 0, combo: 0, bestCombo: 0, res: {}, wrong: [], start: Date.now(),
       answered: false, sel: null, built: [], mSel: null, matched: new Set(), chat: null
     };
     if (resumed) {
       Object.assign(L, {
         idx: resumed.idx, orig: resumed.orig, progress: resumed.progress, correct: resumed.correct, mistakes: resumed.mistakes,
-        bestCombo: resumed.bestCombo, res: resumed.res || {}, start: Date.now() - (resumed.secs || 0) * 1000
+        bestCombo: resumed.bestCombo, res: resumed.res || {}, wrong: resumed.wrong || [], start: Date.now() - (resumed.secs || 0) * 1000
       });
     }
     // warm up the voice clips for this session
@@ -595,7 +696,8 @@
     R = {
       mode: L.mode, lesson: L.lesson, xp, acc, secs, streak: P.streak, firstToday,
       goalReached: !goalBefore && xpToday() >= S.settings.goal,
-      learned: L.mode === 'lesson' ? L.lesson.items.filter((i) => !i.isSentence).slice(0, 8) : []
+      learned: L.mode === 'lesson' ? L.lesson.items.filter((i) => !i.isSentence).slice(0, 8) : [],
+      wrong: L.wrong
     };
     L = null; view = 'result';
     render(); sfx.win(); confetti();
@@ -610,6 +712,12 @@
     else if (view === 'setup') renderSetup();
     else renderHome();
   }
+  // Redraws the same screen without jumping back to the top (settings, filters, show/hide).
+  function rerender() {
+    const y = (document.getElementById('scroll') || {}).scrollTop || 0;
+    render();
+    const sc = document.getElementById('scroll'); if (sc) sc.scrollTop = y;
+  }
 
   // The greeting comes from the language; the colour follows the time of day (morning, midday, afternoon, evening).
   const DAY_COLORS = [['#FFE9D6', '#E0855A'], ['#FFF1CF', '#B97C22'], ['#FCE4E8', '#CF667D'], ['#E9E4FA', '#7F6DCB']];
@@ -620,7 +728,7 @@
   }
 
   function tabBar() {
-    const tabs = [['home', 'Learn'], ['practice', 'Practice'], ['phrases', 'Phrases'], ['me', 'Me']];
+    const tabs = [['home', t('Learn')], ['practice', t('Practice')], ['phrases', t('Phrases')], ['me', t('Me')]];
     return `<nav class="tabbar">${tabs.map(([k, label]) =>
       `<button class="tab ${tab === k ? 'active' : ''}" data-act="tab" data-tab="${k}">${ICON[k]}<span>${label}</span></button>`).join('')}</nav>`;
   }
@@ -640,7 +748,7 @@
   function statPills(light) {
     const st = streakNow();
     return `<div class="pills ${light ? 'light' : ''}">
-      ${light ? `<button class="pill flag" data-act="languages" aria-label="Languages">${MY_LANG.flag}</button>` : ''}
+      ${light ? `<button class="pill flag" data-act="languages" aria-label="${t('Languages')}">${MY_LANG.flag}</button>` : ''}
       <button class="pill ${st ? 'hot' : ''}" data-act="tab" data-tab="me"><span class="flame">🔥</span>${st}</button>
       <button class="pill" data-act="tab" data-tab="me">${ring(xpToday() / S.settings.goal, 22, 3.5)}${xpToday()}<small>/${S.settings.goal}</small></button>
     </div>`;
@@ -654,13 +762,13 @@
     let cont;
     if (!paused && hasFocus('refresh') && due >= 5) {   // "Refresh what I already know": review before new lessons
       cont = `<button class="continue" style="--g1:#E3F1EA;--g2:#4E9A78" data-act="practice">
-        <div class="cont-emoji">🔄</div><div class="cont-txt"><div class="kicker">Refresh first</div><div class="cont-title">Review ${due} words</div><div class="cont-sub">The ones you're most likely to forget</div></div><div class="cont-go">${ICON.play}</div></button>`;
+        <div class="cont-emoji">🔄</div><div class="cont-txt"><div class="kicker">${t('Refresh first')}</div><div class="cont-title">${t('Review {n} words', { n: due })}</div><div class="cont-sub">${t('The ones you\'re most likely to forget')}</div></div><div class="cont-go">${ICON.play}</div></button>`;
     } else if (nl) {
       const ch = nl.chapter, sv = paused && savedFor(paused);
       cont = `<button class="continue" style="${grad(ch)}" data-act="start" data-l="${nl.index}">
         <div class="cont-emoji">${ch.emoji}</div>
         <div class="cont-txt">
-          <div class="kicker">${sv ? 'Continue' : P.sessions ? 'Up next' : 'Start here'}</div>
+          <div class="kicker">${sv ? t('Continue') : P.sessions ? t('Up next') : t('Start here')}</div>
           <div class="cont-title">${esc(nl.title)}</div>
           <div class="cont-sub">${esc(ch.title)} · ${esc(ch.en)}</div>
           ${sv ? `<div class="mini-bar"><i style="width:${savedPct(sv)}%"></i></div>` : ''}
@@ -669,11 +777,11 @@
       </button>`;
     } else {
       cont = `<button class="continue" style="--g1:#E9E4FA;--g2:#7F6DCB" data-act="practice">
-        <div class="cont-emoji">🏆</div><div class="cont-txt"><div class="kicker">Course complete!</div><div class="cont-title">Keep it fresh</div><div class="cont-sub">Smart review of your words</div></div><div class="cont-go">${ICON.play}</div></button>`;
+        <div class="cont-emoji">🏆</div><div class="cont-txt"><div class="kicker">${t('Course complete!')}</div><div class="cont-title">${t('Keep it fresh')}</div><div class="cont-sub">${t('Smart review of your words')}</div></div><div class="cont-go">${ICON.play}</div></button>`;
     }
     const install = (!isStandalone() && !S.installDismissed && isIOS()) ? `<div class="install card">
-      <div><b>Put Tara! on your Home Screen</b><br>Tap ${ICON.share} <b>Share</b> → <b>Add to Home Screen</b>. It opens full screen, like a real app.</div>
-      <button class="icon-btn" data-act="dismiss-install" aria-label="Dismiss">${ICON.x}</button></div>` : '';
+      <div><b>${t('Put Tara! on your Home Screen')}</b><br>${t('Tap {icon} <b>Share</b> → <b>Add to Home Screen</b>. It opens full screen, like a real app.', { icon: ICON.share })}</div>
+      <button class="icon-btn" data-act="dismiss-install" aria-label="${t('Close')}">${ICON.x}</button></div>` : '';
 
     const { known, todo } = plan();
     const focusIcons = FOCUSES.filter((f) => hasFocus(f.id)).map((f) => f.emoji).join('') || '🎯';
@@ -688,9 +796,9 @@
       <div class="home-body">
         ${cont}
         ${install}
-        <div class="section-h"><h3>Your plan</h3><button class="plan-chip" data-act="edit-plan">${focusIcons}<span>Edit</span></button></div>
+        <div class="section-h"><h3>${t('Your plan')}</h3><button class="plan-chip" data-act="edit-plan">${focusIcons}<span>${t('Edit')}</span></button></div>
         <div class="ch-list">${todo.map(chapterCard).join('')}</div>
-        ${known.length ? `<button class="known-toggle" data-act="toggle-known">${showKnown ? 'Hide' : 'Show'} what you probably know <small>${known.length}</small></button>
+        ${known.length ? `<button class="known-toggle" data-act="toggle-known">${showKnown ? t('Hide what you probably know') : t('Show what you probably know')} <small>${known.length}</small></button>
           ${showKnown ? `<div class="ch-list known">${known.map(chapterCard).join('')}</div>` : ''}` : ''}
       </div>`;
   }
@@ -721,7 +829,7 @@
         <button data-act="lesson" data-l="${l.index}">
           <span class="tl-dot">${sv ? ICON.play : done ? ICON.check : cur ? ICON.play : l.num}</span>
           <span class="tl-body"><b>${esc(l.title)}</b><small>${esc(preview)}</small>
-            <span class="tags">${l.chat ? '<span class="tag">💬 Conversation</span>' : ''}${hasPairs ? `<span class="tag">${esc(REG.tag)}</span>` : ''}${sv ? `<span class="tag go">▶ ${savedPct(sv)}% done</span>` : ''}${done ? `<span class="tag ok">Done ${P.done[l.id]}×</span>` : ''}</span>
+            <span class="tags">${l.chat ? `<span class="tag">💬 ${t('Conversation')}</span>` : ''}${hasPairs ? `<span class="tag">${esc(REG.tag)}</span>` : ''}${sv ? `<span class="tag go">▶ ${t('{n}% done', { n: savedPct(sv) })}</span>` : ''}${done ? `<span class="tag ok">${t('Done {n}×', { n: P.done[l.id] })}</span>` : ''}</span>
           </span>
         </button>
       </li>`;
@@ -729,15 +837,15 @@
     app.innerHTML = `<div class="screen chapter" style="${grad(ch)}">
       <main class="scroll">
         <header class="ch-hero">
-          <div class="ch-hero-top"><button class="icon-btn light" data-act="back" aria-label="Back">${ICON.back}</button>
-            <button class="glass-btn" data-act="tips" data-c="${ch.index}">📖 Tips</button></div>
+          <div class="ch-hero-top"><button class="icon-btn light" data-act="back" aria-label="${t('Back')}">${ICON.back}</button>
+            <button class="glass-btn" data-act="tips" data-c="${ch.index}">📖 ${t('Tips')}</button></div>
           <div class="ch-hero-emoji">${ch.emoji}</div>
           <h1>${esc(ch.title)}</h1>
           <p class="ch-hero-en">${esc(ch.en)}</p>
-          <div class="goal glass">🎯 <span><b>Goal:</b> ${esc(ch.goal)}</span></div>
+          <div class="goal glass">🎯 <span><b>${t('Goal:')}</b> ${esc(ch.goal)}</span></div>
         </header>
         <ol class="timeline">${rows}</ol>
-        <div class="pad"><button class="card row-btn" data-act="tips" data-c="${ch.index}"><span class="row-emoji">📖</span><span><b>Chapter guide</b><br><small>${ch.tips.length} tips about ${esc(ch.en.toLowerCase())}</small></span><span class="chev">›</span></button></div>
+        <div class="pad"><button class="card row-btn" data-act="tips" data-c="${ch.index}"><span class="row-emoji">📖</span><span><b>${t('Chapter guide')}</b><br><small>${t('{n} tips about {topic}', { n: ch.tips.length, topic: esc(DE ? ch.en : ch.en.toLowerCase()) })}</small></span><span class="chev">›</span></button></div>
       </main>
     </div>`;
   }
@@ -745,33 +853,33 @@
   function practiceTab() {
     const learned = learnedItems();
     if (!learned.length) {
-      return `<div class="page-h"><h1>Practice</h1></div><div class="empty">${mascot('wow', 'big')}<h2>Nothing to practice yet</h2><p>Finish your first lesson and your words show up here for review.</p>
-        <button class="btn primary" data-act="tab" data-tab="home">Go to lessons</button></div>`;
+      return `<div class="page-h"><h1>${t('Practice')}</h1></div><div class="empty">${mascot('wow', 'big')}<h2>${t('Nothing to practice yet')}</h2><p>${t('Finish your first lesson and your words show up here for review.')}</p>
+        <button class="btn primary" data-act="tab" data-tab="home">${t('Go to lessons')}</button></div>`;
     }
     const due = learned.filter(isDue).length;
     const pairs = learned.filter((i) => i.pair).length;
     const audioCount = learned.filter((i) => !i.isSentence && hasAudio(itemText(i))).length;
     const strong = learned.filter((it) => strength(it) >= 4).length;
     const drill = (act, emoji, title, sub, ok, g) => `<button class="drill ${ok ? '' : 'off'}" style="--g1:${g[0]};--g2:${g[1]}" data-act="${ok ? act : 'noop'}">
-      <span class="drill-emoji">${emoji}</span><b>${title}</b><small>${ok ? sub : 'Unlocks as you learn'}</small></button>`;
-    return `<div class="page-h"><h1>Practice</h1>${statPills(false)}</div>
+      <span class="drill-emoji">${emoji}</span><b>${title}</b><small>${ok ? sub : t('Unlocks as you learn')}</small></button>`;
+    return `<div class="page-h"><h1>${t('Practice')}</h1>${statPills(false)}</div>
       <div class="pad">
         <button class="continue" style="--g1:#DFEBFA;--g2:#5A88CF" data-act="practice">
           <div class="cont-emoji">🧠</div>
-          <div class="cont-txt"><div class="kicker">Smart review</div><div class="cont-title">${due ? `${due} ${due === 1 ? 'word' : 'words'} ready` : 'All caught up!'}</div>
-          <div class="cont-sub">${due ? 'Words you are about to forget come back first' : 'Practice anyway to make words stronger'}</div></div>
+          <div class="cont-txt"><div class="kicker">${t('Smart review')}</div><div class="cont-title">${due ? t(due === 1 ? '1 word ready' : '{n} words ready', { n: due }) : t('All caught up!')}</div>
+          <div class="cont-sub">${due ? t('Words you are about to forget come back first') : t('Practice anyway to make words stronger')}</div></div>
           <div class="cont-go">${ICON.play}</div>
         </button>
         <div class="grid2">
           ${REG ? drill('polite', REG.emoji, esc(REG.drillTitle), esc(REG.drillSub(pairs)), pairs >= 2, ['#F5E3F0', '#B06C9F']) : ''}
-          ${drill('listen', '🎧', 'Listening', `${audioCount} words · train your ear`, audioCount >= 4, ['#DAF0F2', '#3C95A3'])}
+          ${drill('listen', '🎧', t('Listening'), t('{n} words · train your ear', { n: audioCount }), audioCount >= 4, ['#DAF0F2', '#3C95A3'])}
         </div>
         <div class="grid2">
-          <div class="card mini"><div class="mini-num">${learned.length}</div><div class="mini-lbl">words learned</div></div>
-          <div class="card mini"><div class="mini-num">${strong}</div><div class="mini-lbl">words mastered</div></div>
+          <div class="card mini"><div class="mini-num">${learned.length}</div><div class="mini-lbl">${t('words learned')}</div></div>
+          <div class="card mini"><div class="mini-num">${strong}</div><div class="mini-lbl">${t('words mastered')}</div></div>
         </div>
-        <div class="section-h"><h3>Guides</h3></div>
-        <button class="card row-btn" data-act="guide"><span class="row-emoji">🗣️</span><span><b>Pronunciation guide</b><br><small>How ${esc(LANG.name)} sounds work</small></span><span class="chev">›</span></button>
+        <div class="section-h"><h3>${t('Guides')}</h3></div>
+        <button class="card row-btn" data-act="guide"><span class="row-emoji">🗣️</span><span><b>${t('Pronunciation guide')}</b><br><small>${t('How {lang} sounds work', { lang: esc(LANG.name) })}</small></span><span class="chev">›</span></button>
         ${(LANG.guides || []).map((gd) => {
           const i = CHAPTERS.findIndex((c) => c.id === gd.chapter);
           return i < 0 ? '' : `<button class="card row-btn" data-act="tips" data-c="${i}"><span class="row-emoji">${gd.emoji}</span><span><b>${esc(gd.title)}</b><br><small>${esc(gd.sub)}</small></span><span class="chev">›</span></button>`;
@@ -785,11 +893,11 @@
   }
   function phraseListHTML() {
     const learned = new Set(learnedItems().map((i) => i.id));
-    const q = norm(phraseFilter.q);
+    const qn = norm(phraseFilter.q);
     let any = false;
     const html = CHAPTERS.map((ch) => {
       const items = uniqById(ch.lessons.flatMap((l) => l.items)).filter((it) =>
-        (phraseFilter.all || learned.has(it.id)) && (!q || norm(it.target).includes(q) || norm(it.en).includes(q) || (it.pair && norm(it.pair.polite).includes(q))));
+        (phraseFilter.all || learned.has(it.id)) && (!qn || norm(it.target).includes(qn) || norm(it.en).includes(qn) || (it.pair && norm(it.pair.polite).includes(qn))));
       if (!items.length) return '';
       any = true;
       return `<h3 class="list-h"><span class="list-emoji" style="${grad(ch)}">${ch.emoji}</span>${esc(ch.title)} <small>${esc(ch.en)}</small></h3>
@@ -799,13 +907,13 @@
           ${learned.has(it.id) ? dots(it) : ''}
         </div>`).join('')}</div>`;
     }).join('');
-    return any ? html : `<div class="empty small"><p>${q ? 'No matches.' : 'Words you learn appear here. Switch to <b>All</b> to browse the whole phrasebook.'}</p></div>`;
+    return any ? html : `<div class="empty small"><p>${qn ? t('No matches.') : t('Words you learn appear here. Switch to <b>All</b> to browse the whole phrasebook.')}</p></div>`;
   }
   function phrasesTab() {
-    return `<div class="page-h"><h1>Phrasebook</h1></div>
+    return `<div class="page-h"><h1>${t('Phrasebook')}</h1></div>
       <div class="pad">
-        <input id="psearch" class="search" type="search" placeholder="Search English or ${esc(LANG.name)}" value="${esc(phraseFilter.q)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-        <div class="seg"><button class="${!phraseFilter.all ? 'on' : ''}" data-act="pfilter" data-all="0">Learned</button><button class="${phraseFilter.all ? 'on' : ''}" data-act="pfilter" data-all="1">All ${ALL.length}</button></div>
+        <input id="psearch" class="search" type="search" placeholder="${t('Search English or {lang}', { lang: esc(LANG.name) })}" value="${esc(phraseFilter.q)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        <div class="seg"><button class="${!phraseFilter.all ? 'on' : ''}" data-act="pfilter" data-all="0">${t('Learned')}</button><button class="${phraseFilter.all ? 'on' : ''}" data-act="pfilter" data-all="1">${t('All {n}', { n: ALL.length })}</button></div>
         <div id="plist">${phraseListHTML()}</div>
       </div>`;
   }
@@ -820,46 +928,51 @@
     const max = Math.max(S.settings.goal, ...vals);
     const audioFiles = new Set(Object.values(AIDX)).size;
     const lv = LEVELS[myPlan().level - 1];
-    return `<div class="page-h"><h1>Profile</h1></div>
+    return `<div class="page-h"><h1>${t('Profile')}</h1></div>
       <div class="pad">
         <div class="card list">
           <div class="course-row"><span class="course-flag">${MY_LANG.flag}</span><div><b>${esc(LANG.name)}</b><small>${esc(lv.title)}</small></div></div>
           ${P.plan && P.plan.focus.length ? `<div class="focus-chips">${FOCUSES.filter((f) => hasFocus(f.id)).map((f) => `<span class="tag">${f.emoji} ${esc(f.title)}</span>`).join('')}</div>` : ''}
-          <button class="set-row" data-act="edit-plan"><span>🎯 Level & learning goals</span><span class="chev">›</span></button>
-          <button class="set-row" data-act="languages"><span>🌍 Languages</span><span class="chev">›</span></button>
+          <button class="set-row" data-act="edit-plan"><span>🎯 ${t('Level & learning goals')}</span><span class="chev">›</span></button>
+          <button class="set-row" data-act="languages"><span>🌍 ${t('Languages')}</span><span class="chev">›</span></button>
         </div>
         <div class="grid2">
-          <div class="card mini"><div class="mini-num">🔥 ${streakNow()}</div><div class="mini-lbl">day streak · best ${P.best}</div></div>
-          <div class="card mini"><div class="mini-num">⚡ ${P.xp}</div><div class="mini-lbl">total XP</div></div>
-          <div class="card mini"><div class="mini-num">${learnedItems().length}</div><div class="mini-lbl">words learned</div></div>
-          <div class="card mini"><div class="mini-num">${LESSONS.filter(isDone).length}<small>/${LESSONS.length}</small></div><div class="mini-lbl">lessons done</div></div>
+          <div class="card mini"><div class="mini-num">🔥 ${streakNow()}</div><div class="mini-lbl">${t('day streak · best {n}', { n: P.best })}</div></div>
+          <div class="card mini"><div class="mini-num">⚡ ${P.xp}</div><div class="mini-lbl">${t('total XP')}</div></div>
+          <div class="card mini"><div class="mini-num">${learnedItems().length}</div><div class="mini-lbl">${t('words learned')}</div></div>
+          <div class="card mini"><div class="mini-num">${LESSONS.filter(isDone).length}<small>/${LESSONS.length}</small></div><div class="mini-lbl">${t('lessons done')}</div></div>
         </div>
         <div class="card">
-          <div class="card-h">This week</div>
-          <div class="week">${days.map((d, i) => `<div class="wk"><div class="wk-bar"><i style="height:${Math.round((vals[i] / max) * 100)}%" class="${vals[i] >= S.settings.goal ? 'hit' : ''}"></i></div><span>${d.toLocaleDateString(undefined, { weekday: 'narrow' })}</span></div>`).join('')}</div>
-          <div class="fine">A new lesson gives 20–25 XP, a review 12–17 XP.</div>
+          <div class="card-h">${t('This week')}</div>
+          <div class="week">${days.map((d, i) => `<div class="wk"><div class="wk-bar"><i style="height:${Math.round((vals[i] / max) * 100)}%" class="${vals[i] >= S.settings.goal ? 'hit' : ''}"></i></div><span>${d.toLocaleDateString(DE ? 'de-DE' : undefined, { weekday: 'narrow' })}</span></div>`).join('')}</div>
+          <div class="fine">${t('A new lesson gives 20–25 XP, a review 12–17 XP.')}</div>
         </div>
         <div class="card">
-          <div class="card-h">Daily goal</div>
-          <div class="chips-row">${[15, 30, 50, 80].map((g) => `<button class="chip-btn ${S.settings.goal === g ? 'on' : ''}" data-act="goal" data-g="${g}">${g} XP<br><small>${{ 15: 'Casual', 30: 'Regular', 50: 'Serious', 80: 'Intense' }[g]}</small></button>`).join('')}</div>
+          <div class="card-h">${t('Daily goal')}</div>
+          <div class="chips-row">${[15, 30, 50, 80].map((g) => `<button class="chip-btn ${S.settings.goal === g ? 'on' : ''}" data-act="goal" data-g="${g}">${g} XP<br><small>${t({ 15: 'Casual', 30: 'Regular', 50: 'Serious', 80: 'Intense' }[g])}</small></button>`).join('')}</div>
         </div>
         <div class="card">
-          <div class="card-h">Appearance</div>
-          <div class="seg">${[['auto', 'Auto'], ['light', '☀️ Light'], ['dark', '🌙 Dark']].map(([k, label]) => `<button class="${(S.settings.theme || 'auto') === k ? 'on' : ''}" data-act="theme" data-t="${k}">${label}</button>`).join('')}</div>
-          ${(S.settings.theme || 'auto') === 'auto' ? '<p class="fine">Auto follows your iPhone’s light or dark setting.</p>' : ''}
+          <div class="card-h">${t('Learn from')}</div>
+          <div class="seg">${[['en', '🇬🇧 English'], ['de', '🇩🇪 Deutsch']].map(([k, label]) => `<button class="${T.ui === k ? 'on' : ''}" data-act="ui-lang" data-ui="${k}">${label}</button>`).join('')}</div>
+          <p class="fine">${t('The language of the app, the meanings and the explanations.')}</p>
+        </div>
+        <div class="card">
+          <div class="card-h">${t('Appearance')}</div>
+          <div class="seg">${[['auto', t('Auto')], ['light', '☀️ ' + t('Light')], ['dark', '🌙 ' + t('Dark')]].map(([k, label]) => `<button class="${(S.settings.theme || 'auto') === k ? 'on' : ''}" data-act="theme" data-t="${k}">${label}</button>`).join('')}</div>
+          ${(S.settings.theme || 'auto') === 'auto' ? `<p class="fine">${t('Auto follows your iPhone’s light or dark setting.')}</p>` : ''}
         </div>
         <div class="card list">
-          <label class="set-row"><span>🔊 Play voice automatically</span><input type="checkbox" class="switch" data-set="autoplay" ${S.settings.autoplay ? 'checked' : ''}></label>
-          <label class="set-row"><span>🎵 Sound effects</span><input type="checkbox" class="switch" data-set="sound" ${S.settings.sound ? 'checked' : ''}></label>
-          ${audioFiles ? `<button class="set-row" data-act="save-audio"><span>📥 ${P.audioSaved ? 'Voice saved for offline ✓' : 'Save voice for offline use'}</span><small>${audioFiles} clips</small></button>` : ''}
+          <label class="set-row"><span>🔊 ${t('Play voice automatically')}</span><input type="checkbox" class="switch" data-set="autoplay" ${S.settings.autoplay ? 'checked' : ''}></label>
+          <label class="set-row"><span>🎵 ${t('Sound effects')}</span><input type="checkbox" class="switch" data-set="sound" ${S.settings.sound ? 'checked' : ''}></label>
+          ${audioFiles ? `<button class="set-row" data-act="save-audio"><span>📥 ${P.audioSaved ? t('Voice saved for offline ✓') : t('Save voice for offline use')}</span><small>${t('{n} clips', { n: audioFiles })}</small></button>` : ''}
         </div>
-        ${!isStandalone() ? `<div class="card"><div class="card-h">Install on iPhone</div><ol class="steps"><li>Open this page in <b>Safari</b>.</li><li>Tap ${ICON.share} <b>Share</b>.</li><li>Choose <b>Add to Home Screen</b>, then <b>Add</b>.</li></ol><p class="fine">Safari and the Home Screen app keep separate progress, so install it before you build your streak. No sound? Check that your iPhone isn't on silent.</p></div>` : ''}
+        ${!isStandalone() ? `<div class="card"><div class="card-h">${t('Install on iPhone')}</div><ol class="steps"><li>${t('Open this page in <b>Safari</b>.')}</li><li>${t('Tap {icon} <b>Share</b>.', { icon: ICON.share })}</li><li>${t('Choose <b>Add to Home Screen</b>, then <b>Add</b>.')}</li></ol><p class="fine">${t('Safari and the Home Screen app keep separate progress, so install it before you build your streak. No sound? Check that your iPhone isn\'t on silent.')}</p></div>` : ''}
         <div class="card list">
-          <button class="set-row" data-act="backup"><span>Copy backup code</span><span class="chev">›</span></button>
-          <button class="set-row" data-act="restore"><span>Restore from backup</span><span class="chev">›</span></button>
-          <button class="set-row danger" data-act="reset"><span>Reset ${esc(LANG.name)} progress</span><span class="chev">›</span></button>
+          <button class="set-row" data-act="backup"><span>${t('Copy backup code')}</span><span class="chev">›</span></button>
+          <button class="set-row" data-act="restore"><span>${t('Restore from backup')}</span><span class="chev">›</span></button>
+          <button class="set-row danger" data-act="reset"><span>${t('Reset {lang} progress', { lang: esc(LANG.name) })}</span><span class="chev">›</span></button>
         </div>
-        <p class="fine center">Tara! · ${CHAPTERS.length} chapters · ${LESSONS.length} lessons<br>Voices: ${esc(LANG.tts.credit)}</p>
+        <p class="fine center">${t('Tara! · {c} chapters · {l} lessons', { c: CHAPTERS.length, l: LESSONS.length })}<br>${t('Voices:')} ${esc(LANG.tts.credit)}</p>
       </div>`;
   }
 
@@ -871,40 +984,41 @@
     draft = { level: myPlan().level, focus: myPlan().focus.slice() };
     view = 'setup'; closeSheet(); render();
   }
-  const doneLabel = () => (!draft.focus.length ? 'Continue without a goal' : P.plan ? 'Update my plan' : 'Build my plan');
+  const doneLabel = () => (!draft.focus.length ? t('Continue without a goal') : P.plan ? t('Update my plan') : t('Build my plan'));
   function renderSetup() {
     const first = !P.plan;   // the first time there is no way out until the plan is made
     const at = SETUP_STEPS.indexOf(setupStep);
-    const left = at > 0 ? `<button class="icon-btn" data-act="setup-back" aria-label="Back">${ICON.back}</button>`
-      : first ? '<span class="icon-btn"></span>' : `<button class="icon-btn" data-act="setup-close" aria-label="Close">${ICON.x}</button>`;
-    const right = !first && at > 0 ? `<button class="icon-btn" data-act="setup-close" aria-label="Close">${ICON.x}</button>` : '<span class="icon-btn"></span>';
+    const left = at > 0 ? `<button class="icon-btn" data-act="setup-back" aria-label="${t('Back')}">${ICON.back}</button>`
+      : first ? '<span class="icon-btn"></span>' : `<button class="icon-btn" data-act="setup-close" aria-label="${t('Close')}">${ICON.x}</button>`;
+    const right = !first && at > 0 ? `<button class="icon-btn" data-act="setup-close" aria-label="${t('Close')}">${ICON.x}</button>` : '<span class="icon-btn"></span>';
     let body = '', foot = '';
     if (setupStep === 'language') {
-      body = `${mascot('happy', 'setup-sun')}<h1 class="setup-h center">Which language do you want to learn?</h1>
+      body = `<div class="seg ui-seg">${[['en', '🇬🇧 I speak English'], ['de', '🇩🇪 Ich spreche Deutsch']].map(([k, label]) => `<button class="${T.ui === k ? 'on' : ''}" data-act="ui-lang" data-ui="${k}">${label}</button>`).join('')}</div>
+        ${mascot('happy', 'setup-sun')}<h1 class="setup-h center">${t('Which language do you want to learn?')}</h1>
         <div class="opt-list">${T.languages.filter((l) => l.status !== 'hidden' || l.id === LANG.id).map((l) => {
           const soon = l.status === 'soon', cur = l.id === LANG.id, p = S.langs[l.id];
-          const sub = soon ? 'Coming soon'
-            : cur && P.plan ? `${LESSONS.filter(isDone).length}/${LESSONS.length} lessons · ${LEVELS[myPlan().level - 1].title}`
+          const sub = soon ? t('Coming soon')
+            : cur && P.plan ? `${t('{a}/{b} lessons', { a: LESSONS.filter(isDone).length, b: LESSONS.length })} · ${LEVELS[myPlan().level - 1].title}`
             : p && p.plan ? `${p.xp} XP` : esc(l.native || '');
           return `<button class="opt-card ${soon ? 'off' : ''} ${cur && P.plan ? 'on' : ''}" data-act="${soon ? 'noop' : 'pick-lang'}" data-id="${l.id}">
-            <span class="opt-emoji">${l.flag}</span><span class="opt-txt"><b>${esc(l.name)}</b><small>${sub}</small></span>
-            ${soon ? '<span class="tag soon">Soon</span>' : '<span class="chev">›</span>'}</button>`;
+            <span class="opt-emoji">${l.flag}</span><span class="opt-txt"><b>${esc(t(l.name))}</b><small>${sub}</small></span>
+            ${soon ? `<span class="tag soon">${t('Soon')}</span>` : '<span class="chev">›</span>'}</button>`;
         }).join('')}</div>`;
     } else if (setupStep === 'level') {
-      body = `<h1 class="setup-h">Where are you starting with ${esc(LANG.name)}?</h1>
-        <p class="setup-p">Choose the option that best describes your current knowledge.</p>
+      body = `<h1 class="setup-h">${t('Where are you starting with {lang}?', { lang: esc(LANG.name) })}</h1>
+        <p class="setup-p">${t('Choose the option that best describes your current knowledge.')}</p>
         <div class="opt-list">${LEVELS.map((lv) => {
           const ok = hasLevel(lv.n);
           return `<button class="opt-card ${ok ? '' : 'off'} ${ok && draft.level === lv.n ? 'on' : ''}" data-act="${ok ? 'pick-level' : 'noop'}" data-n="${lv.n}" aria-pressed="${ok && draft.level === lv.n}">
-            <span class="opt-num">0${lv.n}</span><span class="opt-txt"><b>${esc(lv.title)}</b><small>${esc(lv.sub)}</small>${ok ? '' : `<em>Coming soon for ${esc(LANG.name)}</em>`}</span>
-            ${ok ? `<span class="opt-check">${ICON.check}</span>` : '<span class="tag soon">Soon</span>'}</button>`;
+            <span class="opt-num">0${lv.n}</span><span class="opt-txt"><b>${esc(lv.title)}</b><small>${esc(lv.sub)}</small>${ok ? '' : `<em>${t('Coming soon for {lang}', { lang: esc(LANG.name) })}</em>`}</span>
+            ${ok ? `<span class="opt-check">${ICON.check}</span>` : `<span class="tag soon">${t('Soon')}</span>`}</button>`;
         }).join('')}</div>`;
-      foot = `<footer class="footer"><button class="btn primary wide" data-act="setup-next">Continue</button></footer>`;
+      foot = `<footer class="footer"><button class="btn primary wide" data-act="setup-next">${t('Continue')}</button></footer>`;
     } else {
-      body = `<h1 class="setup-h">What would you like to learn the language for?</h1>
-        <p class="setup-p">Choose all that apply. We'll tailor your learning experience around your goals.</p>
+      body = `<h1 class="setup-h">${t('What would you like to learn the language for?')}</h1>
+        <p class="setup-p">${t('Choose all that apply. We\'ll tailor your learning experience around your goals.')}</p>
         <div class="opt-list">${FOCUSES.map((f) => `<button class="opt-card multi ${draft.focus.includes(f.id) ? 'on' : ''}" data-act="pick-focus" data-id="${f.id}" aria-pressed="${draft.focus.includes(f.id)}">
-          <span class="opt-emoji">${f.emoji}</span><span class="opt-txt"><b>${esc(f.title)}</b><small>${esc(f.sub)}</small>${hasLessonsFor(f) ? '' : `<em>Lessons coming soon for ${esc(LANG.name)}</em>`}</span>
+          <span class="opt-emoji">${f.emoji}</span><span class="opt-txt"><b>${esc(f.title)}</b><small>${esc(f.sub)}</small>${hasLessonsFor(f) ? '' : `<em>${t('Lessons coming soon for {lang}', { lang: esc(LANG.name) })}</em>`}</span>
           <span class="opt-check">${ICON.check}</span></button>`).join('')}</div>`;
       foot = `<footer class="footer"><button class="btn primary wide" id="setupDone" data-act="setup-done">${doneLabel()}</button></footer>`;
     }
@@ -922,7 +1036,7 @@
     const ch = L.lesson ? L.lesson.chapter : (st.item ? st.item.lesson.chapter : CHAPTERS[1] || CHAPTERS[0]);
     app.innerHTML = `<div class="screen lesson" style="${grad(ch)}">
       <header class="lesson-top">
-        <button class="icon-btn" data-act="quit" aria-label="Quit lesson">${ICON.x}</button>
+        <button class="icon-btn" data-act="quit" aria-label="${t('Quit lesson')}">${ICON.x}</button>
         <div class="bar"><div class="bar-fill" style="width:${progressPct()}%"></div></div>
         <div class="combo ${L.combo >= 3 ? 'show' : ''}">🔥${L.combo}</div>
       </header>
@@ -942,56 +1056,67 @@
     const it = st.item;
     switch (st.t) {
       case 'intro': {
-        const t = itemText(it);
+        const say = itemText(it);
         return `<div class="intro pop-in">
-          <div class="badge-new">✨ ${it.isSentence ? 'New phrase' : 'New word'}</div>
+          <div class="badge-new">✨ ${it.isSentence ? t('New phrase') : t('New word')}</div>
           <div class="intro-card">
             <div class="big-tl">${esc(it.target)}</div>
             <div class="big-en">${esc(it.en)}</div>
-            ${hasAudio(t) ? `<div class="audio-row">${spk(t, 'f', 'big')}${slowBtn(t)}</div>` : ''}
+            ${hasAudio(say) ? `<div class="audio-row">${spk(say, 'f', 'big')}${slowBtn(say)}</div>` : ''}
           </div>
           ${it.pair ? pairCard(it) : ''}
           ${it.note ? `<div class="note"><span>💡</span><span>${esc(it.note)}</span></div>` : ''}
-          ${hasAudio(t) ? '<p class="say-it">🗣️ Say it out loud after the voice!</p>' : ''}
+          ${hasAudio(say) ? `<p class="say-it">🗣️ ${t('Say it out loud after the voice!')}</p>` : ''}
         </div>`;
       }
       case 'mc': {
         const ctxNote = /\(/.test(it.en) ? `<small class="ctx">${esc(it.en.match(/\(([^)]*)\)/)[1])}</small>` : '';
         const prompt = st.dir === 'toTarget'
-          ? `How do you say <span class="hl">“${esc(stripParens(it.en) || it.en)}”</span>?${ctxNote}`
-          : `What does <span class="hl">“${esc(it.target)}”</span> mean? ${spk(itemText(it))}`;
+          ? `${t('How do you say {x}?', { x: `<span class="hl">${q(esc(stripParens(it.en) || it.en))}</span>` })}${ctxNote}`
+          : `${t('What does {x} mean?', { x: `<span class="hl">${q(esc(it.target))}</span>` })} ${spk(itemText(it))}`;
         return `<h2 class="prompt">${prompt}</h2>
           <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(st.dir === 'toTarget' ? o.target : o.en)}</span></button>`).join('')}</div>`;
       }
       case 'listen':
-        return `<h2 class="prompt">Tap what you hear</h2>
-          <div class="listen-box"><button class="listen-btn" data-act="play" data-text="${esc(itemText(it))}" data-voice="f" aria-label="Play">${ICON.speaker}</button>${slowBtn(itemText(it))}</div>
+        return `<h2 class="prompt">${t('Tap what you hear')}</h2>
+          <div class="listen-box"><button class="listen-btn" data-act="play" data-text="${esc(itemText(it))}" data-voice="f" aria-label="${t('Listen')}">${ICON.speaker}</button>${slowBtn(itemText(it))}</div>
           <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(o.target)}</span></button>`).join('')}</div>`;
       case 'build': {
         const src = st.dir === 'toTarget' ? it.en : it.target;
-        return `<h2 class="prompt">${st.dir === 'toTarget' ? `Say this in ${esc(LANG.name)}` : 'What does this mean?'}</h2>
+        return `<h2 class="prompt">${st.dir === 'toTarget' ? t('Say this in {lang}', { lang: esc(LANG.name) }) : t('What does this mean?')}</h2>
           <div class="bubble-row">${mascot('happy', 'ava-sun')}<div class="bubble">${st.dir === 'toEn' ? spk(itemText(it), 'f', 'mini') : ''}<span>${esc(src)}</span></div></div>
           <div class="answer-line" id="answer">${buildAnswerHTML(st)}</div>
           <div class="bank fresh" id="bank">${buildBankHTML(st)}</div>`;
+      }
+      case 'gap': {
+        const line = st.words.map((w, i) => {
+          if (i !== st.gi) return esc(w);
+          const m = w.match(PUNCT), chosen = L.sel !== null ? st.options[L.sel] : '';
+          return `${esc(m[1])}<span class="gap-slot ${chosen ? 'filled' : ''}" id="gapslot">${esc(chosen) || '&nbsp;'}</span>${esc(m[3])}`;
+        }).join(' ');
+        return `<h2 class="prompt">${t('Fill in the missing word')}</h2>
+          <div class="bubble-row">${mascot('happy', 'ava-sun')}<div class="bubble"><span>${esc(it.en)}</span></div></div>
+          <div class="gap-line">${line}</div>
+          <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(o)}</span></button>`).join('')}</div>`;
       }
       case 'pbuild':
         return `<h2 class="prompt">${esc(REG.buildTitle)}</h2>
           ${personCard(st.person, esc(REG.buildHint))}
           <div class="casual-line"><small>${esc(REG.casualLabel)}</small><b>${esc(it.pair.casual)}</b><span>“${esc(stripParens(it.en))}”</span></div>
-          <p class="hint-line">Say it to ${esc(C.cast[st.person].name)}:</p>
+          <p class="hint-line">${t('Say it to {name}:', { name: esc(C.cast[st.person].name) })}</p>
           <div class="answer-line" id="answer">${buildAnswerHTML(st)}</div>
           <div class="bank fresh" id="bank">${buildBankHTML(st)}</div>`;
       case 'register':
-        return `<h2 class="prompt">Who are you talking to?</h2>
+        return `<h2 class="prompt">${t('Who are you talking to?')}</h2>
           ${personCard(st.person)}
-          <p class="hint-line">You want to say <b>“${esc(stripParens(it.en))}”</b>. Which fits?</p>
+          <p class="hint-line">${t('You want to say {x}. Which fits?', { x: `<b>${q(esc(stripParens(it.en)))}</b>` })}</p>
           <div class="options">${st.options.map((o, i) => `<button class="opt" data-act="opt" data-i="${i}"><span class="key">${i + 1}</span><span>${esc(o.target)}</span></button>`).join('')}</div>`;
       case 'type':
-        return `<h2 class="prompt">Write this in ${esc(LANG.name)}</h2>
+        return `<h2 class="prompt">${t('Write this in {lang}', { lang: esc(LANG.name) })}</h2>
           <div class="bubble-row">${mascot('happy', 'ava-sun')}<div class="bubble"><span>${esc(it.en)}</span></div></div>
-          <textarea id="typein" class="typein" rows="2" placeholder="Type in ${esc(LANG.name)}…" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="done"></textarea>`;
+          <textarea id="typein" class="typein" rows="2" placeholder="${t('Type in {lang}…', { lang: esc(LANG.name) })}" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="done"></textarea>`;
       case 'match':
-        return `<h2 class="prompt">Match the pairs</h2>
+        return `<h2 class="prompt">${t('Match the pairs')}</h2>
           <div class="match"><div class="col">${st.left.map((x, i) => matchBtn(x, 'l', i, x.target)).join('')}</div><div class="col">${st.right.map((x, i) => matchBtn(x, 'r', i, x.en)).join('')}</div></div>`;
       case 'chat': {
         const p = C.cast[st.chat.with];
@@ -1018,17 +1143,17 @@
     const sel = L.mSel && L.mSel.side === side && L.mSel.i === i;
     return `<button class="mt ${matched ? 'done' : ''} ${sel ? 'sel' : ''}" data-act="mt" data-side="${side}" data-i="${i}" ${matched ? 'disabled' : ''}>${esc(label)}</button>`;
   }
-  const buildAnswerHTML = (st) => L.built.map((ti, p) => `<button class="tile in" data-act="untile" data-p="${p}">${esc(st.tiles[ti])}</button>`).join('') || '<span class="answer-ph">Tap the words below</span>';
+  const buildAnswerHTML = (st) => L.built.map((ti, p) => `<button class="tile in" data-act="untile" data-p="${p}">${esc(st.tiles[ti])}</button>`).join('') || `<span class="answer-ph">${t('Tap the words below')}</span>`;
   const buildBankHTML = (st) => st.tiles.map((t, i) => `<button class="tile ${L.built.includes(i) ? 'ghost' : ''}" data-act="tile" data-i="${i}" ${L.built.includes(i) ? 'disabled' : ''}>${esc(t)}</button>`).join('');
 
   function footerHTML(st) {
-    if (st.t === 'intro') return `<button class="btn primary wide" data-act="next">Continue</button>`;
-    if (st.t === 'match') return `<div class="hint">Tap a ${esc(LANG.name)} word, then its meaning</div>`;
-    if (st.t === 'chat') return `<div class="hint">Tap a message to see the English · 🔊 to replay</div>`;
-    return `<button class="btn primary wide" data-act="check" id="checkBtn" ${canCheck(st) ? '' : 'disabled'}>Check</button>`;
+    if (st.t === 'intro') return `<button class="btn primary wide" data-act="next">${t('Continue')}</button>`;
+    if (st.t === 'match') return `<div class="hint">${t('Tap a {lang} word, then its meaning', { lang: esc(LANG.name) })}</div>`;
+    if (st.t === 'chat') return `<div class="hint">${t('Tap a message to see the English · 🔊 to replay')}</div>`;
+    return `<button class="btn primary wide" data-act="check" id="checkBtn" ${canCheck(st) ? '' : 'disabled'}>${t('Check')}</button>`;
   }
   function canCheck(st) {
-    if (st.t === 'mc' || st.t === 'listen' || st.t === 'register') return L.sel !== null;
+    if (st.t === 'mc' || st.t === 'listen' || st.t === 'register' || st.t === 'gap') return L.sel !== null;
     if (st.t === 'build' || st.t === 'pbuild') return L.built.length > 0;
     if (st.t === 'type') { const el = document.getElementById('typein'); return !!(el && el.value.trim()); }
     return false;
@@ -1076,14 +1201,14 @@
     }
     if (alive()) {
       const m = cs.mistakes;
-      answer(st, true, m ? `Conversation done — ${m} slip${m > 1 ? 's' : ''}, and that's how you learn!` : 'Perfect conversation! 🎉');
+      answer(st, true, m ? t(m > 1 ? 'Conversation done — {n} slips, and that\'s how you learn!' : 'Conversation done — 1 slip, and that\'s how you learn!', { n: m }) : t('Perfect conversation! 🎉'));
     }
   }
   function showChoices(cs, line) {
     const opts = shuffle([{ target: line.target, en: line.en, ok: true }, ...line.wrong.map((x) => ({ ...x, ok: false }))]);
     cs.options = opts;
     const box = document.getElementById('choices');
-    box.innerHTML = `<div class="choices-h">Your turn — what do you say?</div>${opts.map((o, i) => `<button class="choice" data-act="choice" data-i="${i}"><b>${esc(o.target)}</b><small>${esc(o.en)}</small></button>`).join('')}<div class="why" id="why"></div>`;
+    box.innerHTML = `<div class="choices-h">${t('Your turn — what do you say?')}</div>${opts.map((o, i) => `<button class="choice" data-act="choice" data-i="${i}"><b>${esc(o.target)}</b><small>${esc(o.en)}</small></button>`).join('')}<div class="why" id="why"></div>`;
     box.classList.remove('slide-up'); void box.offsetWidth; box.classList.add('slide-up');
     scrollChat();
   }
@@ -1104,6 +1229,7 @@
       else wait(500).then(go);
     } else {
       cs.mistakes++; L.mistakes++; L.combo = 0; sfx.bad();
+      noteMistake({ item: null, right: line.target, sub: line.en, yours: o.target, why: o.why });
       app.querySelector('.combo')?.classList.remove('show');
       el.classList.add('wrong', 'shake'); el.disabled = true;
       const why = document.getElementById('why');
@@ -1113,6 +1239,28 @@
     }
   }
   function scrollChat() { const ex = document.getElementById('ex'); if (ex) requestAnimationFrame(() => ex.scrollTo({ top: ex.scrollHeight, behavior: 'smooth' })); }
+
+  // ---------- mistakes, for the review at the end ----------
+  // right: the correct text in the language being learned · sub: its meaning · yours: what you answered.
+  function noteMistake(m) {
+    if (!L) return;
+    const key = norm(m.right);
+    if (L.wrong.some((x) => norm(x.right) === key)) return;
+    L.wrong.push(m);
+  }
+  function yourAnswer(st) {
+    if (st.t === 'mc') return st.dir === 'toTarget' ? st.options[L.sel].target : st.options[L.sel].en;
+    if (st.t === 'listen' || st.t === 'register') return st.options[L.sel].target;
+    if (st.t === 'gap') return st.words.map((w, i) => (i === st.gi ? w.replace(st.answer, st.options[L.sel]) : w)).join(' ');
+    if (st.t === 'build' || st.t === 'pbuild') return L.built.map((i) => st.tiles[i]).join(' ');
+    if (st.t === 'type') { const el = document.getElementById('typein'); return el ? el.value.trim() : ''; }
+    return '';
+  }
+  function rightTarget(st) {
+    if (st.t === 'register') return st.item.pair[st.answer];
+    if (st.t === 'pbuild') return st.item.pair.polite;
+    return st.item.target;
+  }
 
   // ---------- checking ----------
   function gradeTyped(item, input) {
@@ -1129,10 +1277,15 @@
     const st = L.steps[L.idx];
     if (L.answered || !canCheck(st)) return;
     let ok = false, note = '';
-    if (st.t === 'mc' || st.t === 'listen' || st.t === 'register') {
+    if (st.t === 'mc' || st.t === 'listen' || st.t === 'register' || st.t === 'gap') {
       const btns = app.querySelectorAll('.opt');
       let right;
       if (st.t === 'register') { ok = st.options[L.sel].kind === st.answer; right = st.options.findIndex((o) => o.kind === st.answer); }
+      else if (st.t === 'gap') {
+        ok = st.options[L.sel] === st.answer; right = st.options.indexOf(st.answer);
+        const slot = document.getElementById('gapslot');
+        if (slot) { slot.textContent = st.answer; slot.classList.add(ok ? 'right' : 'wrong'); }
+      }
       else { ok = st.options[L.sel] === st.item; right = st.options.indexOf(st.item); }
       btns[L.sel].classList.remove('sel');
       btns[L.sel].classList.add(ok ? 'right' : 'wrong');
@@ -1141,7 +1294,7 @@
         const p = C.cast[st.person];
         note = REG.why(st.answer, esc(p.name), esc(p.role), st.item.pair.polite);
       }
-      if (st.t === 'listen') note = `<b>${esc(st.item.target)}</b> = ${esc(st.item.en)}`;
+      if (st.t === 'listen' || (st.t === 'mc' && st.item.isSentence)) note = `<b>${esc(st.item.target)}</b> = ${esc(st.item.en)}`;
     } else if (st.t === 'build' || st.t === 'pbuild') {
       ok = st.accepted.includes(norm(L.built.map((i) => st.tiles[i]).join(' ')));
       if (st.t === 'pbuild' && ok) note = esc(REG.buildDone);
@@ -1149,9 +1302,10 @@
       const el = document.getElementById('typein');
       const r = gradeTyped(st.item, el.value);
       ok = r.ok;
-      if (r.typo) note = `Watch the spelling: <b>${esc(st.item.target)}</b>`;
+      if (r.typo) note = t('Watch the spelling: {x}', { x: `<b>${esc(st.item.target)}</b>` });
       el.blur(); el.readOnly = true;
     }
+    if (!ok) noteMistake({ item: st.item, right: rightTarget(st), sub: st.item.en, yours: yourAnswer(st) });
     answer(st, ok, note);
   }
   function correctAnswerOf(st) {
@@ -1168,24 +1322,24 @@
     if (st.item) L.res[st.item.id] = (L.res[st.item.id] !== false) && ok;
     if (ok) { L.correct++; L.combo++; L.bestCombo = Math.max(L.bestCombo, L.combo); L.progress++; if (st.t !== 'chat') sfx.ok(); }
     else { L.mistakes++; L.combo = 0; const again = regen(st, L.pool); if (again) L.steps.push(again); sfx.bad(); }
-    const [t, sub] = ok ? pick(PRAISE) : pick(OOPS);
+    const [praise, sub] = ok ? pick(PRAISE) : pick(OOPS);
     const bar = app.querySelector('.bar-fill'); if (bar) bar.style.width = progressPct() + '%';
     const combo = app.querySelector('.combo'); if (combo) { combo.textContent = '🔥' + L.combo; combo.classList.toggle('show', L.combo >= 3); }
     let body = '';
     if (!ok) {
       const ans = correctAnswerOf(st);
       const audioText = (st.t === 'mc' || st.t === 'build') && st.dir === 'toEn' ? itemText(st.item) : (ans === st.item.target ? itemText(st.item) : ans);
-      body = `<div class="fb-sub">Correct answer:</div><div class="fb-ans">${esc(ans)} ${spk(audioText, 'f', 'mini')}</div>`;
+      body = `<div class="fb-sub">${t('Correct answer:')}</div><div class="fb-ans">${esc(ans)} ${spk(audioText, 'f', 'mini')}</div>`;
       if (note) body += `<div class="fb-sub">${note}</div>`;
     } else if (note) body = `<div class="fb-sub">${note}</div>`;
-    if (ok && L.combo >= 5 && L.combo % 5 === 0) body += `<div class="fb-sub">🔥 ${L.combo} in a row!</div>`;
+    if (ok && L.combo >= 5 && L.combo % 5 === 0) body += `<div class="fb-sub">🔥 ${t('{n} in a row!', { n: L.combo })}</div>`;
     document.getElementById('footer').innerHTML = `<div class="fb ${ok ? 'ok' : 'bad'} slide-up">
-      <div class="fb-row">${mascot(ok ? 'happy' : 'sad', 'fb-sun')}<div class="fb-msg"><div class="fb-title">${t} <small>${sub}</small></div>${body}</div></div>
-      <button class="btn ${ok ? 'green' : 'red'} wide" data-act="next" id="nextBtn">${ok ? 'Continue' : 'Got it'}</button>
+      <div class="fb-row">${mascot(ok ? 'happy' : 'sad', 'fb-sun')}<div class="fb-msg"><div class="fb-title">${praise} <small>${sub}</small></div>${body}</div></div>
+      <button class="btn ${ok ? 'green' : 'red'} wide" data-act="next" id="nextBtn">${ok ? t('Continue') : t('Got it')}</button>
     </div>`;
     if (!ok && (st.t === 'build' || st.t === 'pbuild')) app.querySelector('.answer-line')?.classList.add('shake');
     // After a correct answer, hear it once more in the language being learned.
-    if (ok && st.item && ['build', 'pbuild', 'type', 'register'].includes(st.t)) {
+    if (ok && st.item && ['build', 'pbuild', 'type', 'register', 'gap'].includes(st.t)) {
       const text = st.t === 'register' ? st.item.pair[st.answer] : st.t === 'pbuild' ? st.item.pair.polite : (st.dir === 'toEn' ? null : itemText(st.item));
       if (text) autoplay(text);
     }
@@ -1217,6 +1371,8 @@
         }
       } else {
         L.mistakes++; L.combo = 0; L.res[it.id] = false; L.res[other.id] = false; sfx.bad();
+        const lt = side === 'l' ? it : other, rt = side === 'l' ? other : it;   // the word you picked and the meaning you paired it with
+        noteMistake({ item: lt, right: lt.target, sub: lt.en, yours: `${lt.target} = ${rt.en}` });
         const prev = L.mSel; L.mSel = null;
         document.getElementById('ex').innerHTML = stepHTML(st);
         const cols = app.querySelectorAll('.match .col');
@@ -1230,9 +1386,24 @@
   }
 
   // ---------- result ----------
+  // The mistakes of this lesson: what you answered, the right answer and its meaning.
+  function reviewHTML() {
+    if (!R.wrong.length) return `<div class="no-mistakes">🎯 ${t('No mistakes — every answer was right!')}</div>`;
+    const items = R.wrong.filter((m) => m.item);
+    return `<div class="review">
+      <div class="learned-h">${t('Your mistakes · {n}', { n: R.wrong.length })}</div>
+      <div class="card list">${R.wrong.map((m) => `<div class="rv-row">
+        ${spk(m.item ? (m.right === m.item.target ? itemText(m.item) : m.right) : m.right, 'f', 'mini')}
+        <div class="rv-txt"><b>${esc(m.right)}</b><span>${esc(m.sub)}</span>
+          ${m.yours ? `<small class="rv-yours"><em>${t('You:')}</em> <s>${esc(m.yours)}</s></small>` : ''}
+          ${m.why ? `<small class="rv-why">${esc(m.why)}</small>` : ''}</div>
+      </div>`).join('')}</div>
+      ${items.length ? `<button class="btn ghost wide rv-btn" data-act="practice-mistakes">🔁 ${t('Practice these again')}</button>` : ''}
+    </div>`;
+  }
   function renderResult() {
     const mm = Math.floor(R.secs / 60), ss = String(R.secs % 60).padStart(2, '0');
-    const title = R.mode === 'lesson' || R.mode === 'replay' ? 'Lesson complete!' : 'Practice complete!';
+    const title = R.mode === 'lesson' || R.mode === 'replay' ? t('Lesson complete!') : t('Practice complete!');
     const msg = R.acc === 100 ? LANG.ui.perfect : R.acc >= 80 ? LANG.ui.good : LANG.ui.keepGoing;
     const nl = nextLesson();
     app.innerHTML = `<div class="screen result" style="${R.lesson ? grad(R.lesson.chapter) : '--g1:#DFEBFA;--g2:#5A88CF'}">
@@ -1241,16 +1412,17 @@
         <h1>${title}</h1>
         <p class="result-msg">${esc(msg)}</p>
         <div class="result-stats">
-          <div class="rs"><div class="rs-h">XP</div><div class="rs-v">⚡ ${R.xp}</div></div>
-          <div class="rs"><div class="rs-h">Accuracy</div><div class="rs-v">🎯 ${R.acc}%</div></div>
-          <div class="rs"><div class="rs-h">Time</div><div class="rs-v">⏱ ${mm}:${ss}</div></div>
+          <div class="rs"><div class="rs-h">${t('XP')}</div><div class="rs-v">⚡ ${R.xp}</div></div>
+          <div class="rs"><div class="rs-h">${t('Accuracy')}</div><div class="rs-v">🎯 ${R.acc}%</div></div>
+          <div class="rs"><div class="rs-h">${t('Time')}</div><div class="rs-v">⏱ ${mm}:${ss}</div></div>
         </div>
-        ${R.firstToday ? `<div class="streak-up"><span class="big-flame">🔥</span><div><b>${R.streak} day streak!</b><br><small>${R.streak === 1 ? 'Come back tomorrow to keep it going.' : 'Keep it up — see you tomorrow!'}</small></div></div>` : ''}
-        ${R.goalReached ? `<div class="streak-up"><span class="big-flame">🎉</span><div><b>Daily goal reached!</b><br><small>${esc(LANG.ui.goalThanks)}</small></div></div>` : ''}
-        ${R.learned.length ? `<div class="learned"><div class="learned-h">New words — tap to hear</div><div class="chips">${R.learned.map((i) => `<button class="chip" data-act="play" data-text="${esc(itemText(i))}" data-voice="f">${esc(i.target)}</button>`).join('')}</div></div>` : ''}
+        ${R.firstToday ? `<div class="streak-up"><span class="big-flame">🔥</span><div><b>${t(R.streak === 1 ? '1 day streak!' : '{n} day streak!', { n: R.streak })}</b><br><small>${R.streak === 1 ? t('Come back tomorrow to keep it going.') : t('Keep it up — see you tomorrow!')}</small></div></div>` : ''}
+        ${R.goalReached ? `<div class="streak-up"><span class="big-flame">🎉</span><div><b>${t('Daily goal reached!')}</b><br><small>${esc(LANG.ui.goalThanks)}</small></div></div>` : ''}
+        ${reviewHTML()}
+        ${R.learned.length ? `<div class="learned"><div class="learned-h">${t('New words — tap to hear')}</div><div class="chips">${R.learned.map((i) => `<button class="chip" data-act="play" data-text="${esc(itemText(i))}" data-voice="f">${esc(i.target)}</button>`).join('')}</div></div>` : ''}
       </div>
       <footer class="footer result-foot">
-        ${nl && R.mode === 'lesson' ? `<button class="btn primary wide" data-act="start" data-l="${nl.index}">Next lesson</button><button class="btn ghost wide" data-act="home">Back</button>` : '<button class="btn primary wide" data-act="home">Continue</button>'}
+        ${nl && R.mode === 'lesson' ? `<button class="btn primary wide" data-act="start" data-l="${nl.index}">${t('Next lesson')}</button><button class="btn ghost wide" data-act="home">${t('Back')}</button>` : `<button class="btn primary wide" data-act="home">${t('Continue')}</button>`}
       </footer>
     </div>`;
   }
@@ -1306,55 +1478,55 @@
     const sents = l.items.filter((i) => i.isSentence);
     const sv = savedFor(l);
     let btns;
-    if (sv) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Continue · ${savedPct(sv)}% done</button>
-      <button class="btn ghost wide" data-act="restart" data-l="${l.index}">Start over</button>`;
-    else if (done) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Practice again · +12 XP</button>`;
-    else if (cur || levelOf(l.chapter) < myPlan().level) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">Start lesson · +20 XP</button>`;
-    else btns = `<p class="fine center">Lessons build on each other, but you can jump ahead if you already know some ${esc(LANG.name)}.</p>
-      <button class="btn primary wide" data-act="start" data-l="${l.index}">Jump ahead</button>`;
-    sheet(`<div class="sheet-head"><div class="sheet-emoji">${l.chapter.emoji}</div><div><div class="eyebrow">${esc(l.chapter.title)} · Lesson ${l.num}</div><h3>${esc(l.title)}</h3></div></div>
-      ${words.length ? `<div class="sheet-label">Words · tap to hear</div><div class="chips">${words.map((w) => `<button class="chip" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.target)}</button>`).join('')}</div>` : ''}
-      ${sents.length ? `<div class="sheet-label">Phrases</div><div class="chips">${sents.slice(0, 5).map((w) => `<button class="chip soft" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.target)}</button>`).join('')}</div>` : ''}
-      ${l.chat ? `<div class="sheet-chat">${avatar(l.chat.with, 'sm')}<span>Ends with a conversation: <b>${esc(l.chat.title)}</b></span></div>` : ''}
+    if (sv) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">${t('Continue · {n}% done', { n: savedPct(sv) })}</button>
+      <button class="btn ghost wide" data-act="restart" data-l="${l.index}">${t('Start over')}</button>`;
+    else if (done) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">${t('Practice again · +12 XP')}</button>`;
+    else if (cur || levelOf(l.chapter) < myPlan().level) btns = `<button class="btn primary wide" data-act="start" data-l="${l.index}">${t('Start lesson · +20 XP')}</button>`;
+    else btns = `<p class="fine center">${t('Lessons build on each other, but you can jump ahead if you already know some {lang}.', { lang: esc(LANG.name) })}</p>
+      <button class="btn primary wide" data-act="start" data-l="${l.index}">${t('Jump ahead')}</button>`;
+    sheet(`<div class="sheet-head"><div class="sheet-emoji">${l.chapter.emoji}</div><div><div class="eyebrow">${esc(l.chapter.title)} · ${t('Lesson {n}', { n: l.num })}</div><h3>${esc(l.title)}</h3></div></div>
+      ${words.length ? `<div class="sheet-label">${t('Words · tap to hear')}</div><div class="chips">${words.map((w) => `<button class="chip" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.target)}</button>`).join('')}</div>` : ''}
+      ${sents.length ? `<div class="sheet-label">${t('Phrases')}</div><div class="chips">${sents.slice(0, 5).map((w) => `<button class="chip soft" data-act="play" data-text="${esc(itemText(w))}" data-voice="f">${esc(w.target)}</button>`).join('')}</div>` : ''}
+      ${l.chat ? `<div class="sheet-chat">${avatar(l.chat.with, 'sm')}<span>${t('Ends with a conversation:')} <b>${esc(l.chat.title)}</b></span></div>` : ''}
       ${btns}`, grad(l.chapter));
   }
   function tipsSheet(title, tips, ch) {
-    sheet(`<div class="sheet-head"><div class="sheet-emoji">${ch ? ch.emoji : '🗣️'}</div><div><div class="eyebrow">Guide</div><h3>${esc(title)}</h3></div></div>
+    sheet(`<div class="sheet-head"><div class="sheet-emoji">${ch ? ch.emoji : '🗣️'}</div><div><div class="eyebrow">${t('Guide')}</div><h3>${esc(title)}</h3></div></div>
       <div class="tips">${tips.map((t) => `<div class="tip"><b>${esc(t.h)}</b><p>${esc(t.p)}</p></div>`).join('')}</div>
-      <button class="btn primary wide" data-act="close-sheet">Got it</button>`, ch ? grad(ch) : '--g1:#DFEBFA;--g2:#5A88CF');
+      <button class="btn primary wide" data-act="close-sheet">${t('Got it')}</button>`, ch ? grad(ch) : '--g1:#DFEBFA;--g2:#5A88CF');
   }
   function wordSheet(it) {
     const r = P.items[it.id];
-    const t = itemText(it);
+    const say = itemText(it);
     sheet(`<div class="word-detail">
         <div class="big-tl">${esc(it.target)}</div><div class="big-en">${esc(it.en)}</div>
-        ${hasAudio(t) ? `<div class="audio-row">${spk(t, 'f', 'big')}${slowBtn(t)}</div>` : ''}
+        ${hasAudio(say) ? `<div class="audio-row">${spk(say, 'f', 'big')}${slowBtn(say)}</div>` : ''}
         ${it.pair ? pairCard(it) : ''}
-        ${it.alt ? `<div class="fine">Also: ${it.alt.map(esc).join(', ')}</div>` : ''}
+        ${it.alt ? `<div class="fine">${t('Also:')} ${it.alt.map(esc).join(', ')}</div>` : ''}
         ${it.note ? `<div class="note"><span>💡</span><span>${esc(it.note)}</span></div>` : ''}
-        <div class="fine">${esc(it.lesson.chapter.title)} · ${esc(it.lesson.title)}${r ? ` · correct ${r.c}×` : ''}</div>
+        <div class="fine">${esc(it.lesson.chapter.title)} · ${esc(it.lesson.title)}${r ? ` · ${t('correct {n}×', { n: r.c })}` : ''}</div>
       </div>
-      <button class="btn primary wide" data-act="close-sheet">Close</button>`, grad(it.lesson.chapter));
-    autoplay(t);
+      <button class="btn primary wide" data-act="close-sheet">${t('Close')}</button>`, grad(it.lesson.chapter));
+    autoplay(say);
   }
   function confirmSheet(title, text, okLabel, okAct, danger) {
     sheet(`<div class="sheet-head"><div><h3>${esc(title)}</h3></div></div><p class="sheet-p">${esc(text)}</p>
       <button class="btn ${danger ? 'red' : 'primary'} wide" data-act="${okAct}">${esc(okLabel)}</button>
-      <button class="btn ghost wide" data-act="close-sheet">Cancel</button>`);
+      <button class="btn ghost wide" data-act="close-sheet">${t('Cancel')}</button>`);
   }
 
   // ---------- backup & offline audio ----------
   const backupCode = () => btoa(unescape(encodeURIComponent(JSON.stringify(S))));
   function doBackup() {
     const code = backupCode();
-    const done = () => sheet(`<div class="sheet-head"><div><h3>Backup copied</h3></div></div><p class="sheet-p">Your backup code is on the clipboard. Paste it somewhere safe (like Notes). To restore, use “Restore from backup”.</p><button class="btn primary wide" data-act="close-sheet">OK</button>`);
-    const fallback = () => sheet(`<div class="sheet-head"><div><h3>Your backup code</h3></div></div><p class="sheet-p">Select all and copy it somewhere safe:</p><textarea class="typein code" readonly>${esc(code)}</textarea><button class="btn primary wide" data-act="close-sheet">Done</button>`);
+    const done = () => sheet(`<div class="sheet-head"><div><h3>${t('Backup copied')}</h3></div></div><p class="sheet-p">${t('Your backup code is on the clipboard. Paste it somewhere safe (like Notes). To restore, use “Restore from backup”.')}</p><button class="btn primary wide" data-act="close-sheet">OK</button>`);
+    const fallback = () => sheet(`<div class="sheet-head"><div><h3>${t('Your backup code')}</h3></div></div><p class="sheet-p">${t('Select all and copy it somewhere safe:')}</p><textarea class="typein code" readonly>${esc(code)}</textarea><button class="btn primary wide" data-act="close-sheet">${t('Done')}</button>`);
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).then(done, fallback); else fallback();
   }
   function restoreSheet() {
-    sheet(`<div class="sheet-head"><div><h3>Restore from backup</h3></div></div><p class="sheet-p">Paste your backup code. This replaces the progress on this device.</p>
-      <textarea id="restorein" class="typein code" placeholder="Paste code here" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea><div id="restoreErr" class="err"></div>
-      <button class="btn primary wide" data-act="do-restore">Restore</button><button class="btn ghost wide" data-act="close-sheet">Cancel</button>`);
+    sheet(`<div class="sheet-head"><div><h3>${t('Restore from backup')}</h3></div></div><p class="sheet-p">${t('Paste your backup code. This replaces the progress on this device.')}</p>
+      <textarea id="restorein" class="typein code" placeholder="${t('Paste code here')}" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea><div id="restoreErr" class="err"></div>
+      <button class="btn primary wide" data-act="do-restore">${t('Restore')}</button><button class="btn ghost wide" data-act="close-sheet">${t('Cancel')}</button>`);
   }
   function doRestore() {
     try {
@@ -1365,7 +1537,7 @@
         S.settings = old.settings; S.langs.tl = old.langs.tl;
       } else throw new Error('bad');
       openLang(); save(); closeSheet(); render();
-    } catch (e) { document.getElementById('restoreErr').textContent = 'That code doesn’t look right. Make sure you pasted all of it.'; }
+    } catch (e) { document.getElementById('restoreErr').textContent = t('That code doesn’t look right. Make sure you pasted all of it.'); }
   }
   async function saveAudio(btn) {
     const ids = Array.from(new Set(Object.values(AIDX)));
@@ -1376,11 +1548,11 @@
       while (q.length) {
         const id = q.pop();
         try { await fetch(`${BASE}audio/${id}.mp3`); } catch (e) { /* offline */ }
-        n++; if (n % 10 === 0) label.textContent = `📥 Saving voice… ${Math.round((n / ids.length) * 100)}%`;
+        n++; if (n % 10 === 0) label.textContent = '📥 ' + t('Saving voice… {n}%', { n: Math.round((n / ids.length) * 100) });
       }
     }));
     P.audioSaved = true; save();
-    label.textContent = '📥 Voice saved for offline ✓'; btn.disabled = false;
+    label.textContent = '📥 ' + t('Voice saved for offline ✓'); btn.disabled = false;
   }
 
   // ---------- events ----------
@@ -1397,6 +1569,7 @@
       case 'start': startSession('lesson', LESSONS[+el.dataset.l]); break;
       case 'restart': startSession('lesson', LESSONS[+el.dataset.l], true); break;
       case 'practice': startSession('practice'); break;
+      case 'practice-mistakes': if (R) startSession('mistakes', R.wrong.filter((m) => m.item).map((m) => m.item)); break;
       case 'polite': startSession('polite'); break;
       case 'listen': startSession('listen'); break;
       case 'tips': { const ch = CHAPTERS[+el.dataset.c]; tipsSheet(`${ch.title} — ${ch.en}`, ch.tips, ch); break; }
@@ -1406,8 +1579,8 @@
       case 'reveal': el.querySelector('small')?.classList.toggle('blur'); break;
       case 'quit':
         if (L && L.lesson && (L.mode === 'lesson' || L.mode === 'replay')) {
-          saveSession(); L = null; view = lastView; render(); toast('Saved — you’ll pick up right here next time');
-        } else confirmSheet('Stop practicing?', 'This practice round won’t be saved.', 'Stop', 'confirm-quit', true);
+          saveSession(); L = null; view = lastView; render(); toast(t('Saved — you’ll pick up right here next time'));
+        } else confirmSheet(t('Stop practicing?'), t('This practice round won’t be saved.'), t('Stop'), 'confirm-quit', true);
         break;
       case 'confirm-quit': closeSheet(); L = null; view = lastView; render(); break;
       case 'opt': {
@@ -1417,6 +1590,7 @@
         refreshCheck();
         const st = L.steps[L.idx];
         if (st.t === 'register') play(st.options[L.sel].target);
+        if (st.t === 'gap') { const slot = document.getElementById('gapslot'); if (slot) { slot.textContent = st.options[L.sel]; slot.classList.add('filled'); } }
         break;
       }
       case 'tile': case 'untile': {
@@ -1434,20 +1608,26 @@
       case 'check': check(); break;
       case 'next': next(); break;
       case 'home': view = lastView; R = null; render(); break;
-      case 'dismiss-install': S.installDismissed = true; save(); render(); break;
-      case 'pfilter': phraseFilter.all = el.dataset.all === '1'; render(); break;
+      case 'dismiss-install': S.installDismissed = true; save(); rerender(); break;
+      case 'pfilter': phraseFilter.all = el.dataset.all === '1'; rerender(); break;
       case 'word': wordSheet(ITEMS[el.dataset.id]); break;
-      case 'goal': S.settings.goal = +el.dataset.g; save(); render(); break;
+      case 'goal': S.settings.goal = +el.dataset.g; save(); rerender(); break;
       case 'save-audio': saveAudio(el); break;
       case 'backup': doBackup(); break;
       case 'restore': restoreSheet(); break;
       case 'do-restore': doRestore(); break;
-      case 'reset': confirmSheet(`Reset ${LANG.name} progress?`, `This deletes your ${LANG.name} streak, XP and learned words on this device. It can’t be undone (unless you have a backup code).`, 'Reset', 'confirm-reset', true); break;
+      case 'reset': confirmSheet(t('Reset {lang} progress?', { lang: LANG.name }), t('This deletes your {lang} streak, XP and learned words on this device. It can’t be undone (unless you have a backup code).', { lang: LANG.name }), t('Reset'), 'confirm-reset', true); break;
       case 'confirm-reset': S.langs[LANG.id] = langDefaults(); openLang(); save(); closeSheet(); tab = 'home'; openSetup('level'); break;
-      case 'theme': S.settings.theme = el.dataset.t; save(); applyTheme(); render(); break;
+      case 'ui-lang':
+        if (el.dataset.ui === T.ui) break;
+        S.settings.ui = el.dataset.ui; save();
+        try { sessionStorage.setItem('tara-setup', view === 'setup' ? setupStep : 'tab:' + tab); } catch (e) { /* blocked */ }
+        location.href = location.pathname + (new URLSearchParams(location.search).get('lang') ? `?lang=${LANG.id}` : '');
+        break;
+      case 'theme': S.settings.theme = el.dataset.t; save(); applyTheme(); rerender(); break;
       case 'languages': openSetup('language'); break;
       case 'edit-plan': openSetup('level'); break;
-      case 'toggle-known': showKnown = !showKnown; render(); break;
+      case 'toggle-known': showKnown = !showKnown; rerender(); break;
       case 'setup-back': setupStep = SETUP_STEPS[Math.max(0, SETUP_STEPS.indexOf(setupStep) - 1)]; render(); break;
       case 'setup-close': if (P.plan) { view = 'home'; render(); } break;
       case 'pick-lang':
@@ -1470,7 +1650,7 @@
         P.plan = fixPlan({ level: draft.level, focus: draft.focus });
         save(); view = 'home'; tab = 'home'; showKnown = false; render();
         document.getElementById('scroll')?.scrollTo(0, 0);
-        sfx.win(); confetti(); toast(P.plan.focus.length ? 'Your plan is ready ✨' : 'All set ✨ Add goals any time in Me');
+        sfx.win(); confetti(); toast(P.plan.focus.length ? t('Your plan is ready ✨') : t('All set ✨ Add goals any time in Me'));
         break;
     }
   });
@@ -1486,25 +1666,30 @@
     if (e.target && e.target.id === 'typein') return;
     const st = L.steps[L.idx];
     if (e.key === 'Enter') { e.preventDefault(); if (L.answered || st.t === 'intro') next(); else check(); }
-    else if (['mc', 'listen', 'register'].includes(st.t) && !L.answered && /^[1-4]$/.test(e.key) && +e.key <= st.options.length) {
+    else if (['mc', 'listen', 'register', 'gap'].includes(st.t) && !L.answered && /^[1-4]$/.test(e.key) && +e.key <= st.options.length) {
       L.sel = +e.key - 1;
       app.querySelectorAll('.opt').forEach((b, i) => b.classList.toggle('sel', i === L.sel));
+      if (st.t === 'gap') { const slot = document.getElementById('gapslot'); if (slot) { slot.textContent = st.options[L.sel]; slot.classList.add('filled'); } }
       refreshCheck();
     }
   });
 
   // ---------- start ----------
   document.body.insertAdjacentHTML('afterbegin', SVG_DEFS);
-  document.title = `Tara! Learn ${LANG.name}`;
+  document.title = t('Tara! Learn {lang}', { lang: LANG.name });
   // A new language goes straight to its level step when it was just picked, or when another language is set up already.
   let picked = false;
   try { picked = !!sessionStorage.getItem('tara-picked'); sessionStorage.removeItem('tara-picked'); } catch (e) { /* blocked */ }
-  if (P.plan) render(); else openSetup(picked || Object.keys(S.langs).some((id) => S.langs[id].plan) ? 'level' : 'language');
+  let reopen = null;   // switching between English and German reloads the app; go back to the same setup step or tab
+  try { reopen = sessionStorage.getItem('tara-setup'); sessionStorage.removeItem('tara-setup'); } catch (e) { /* blocked */ }
+  if (reopen && SETUP_STEPS.includes(reopen)) openSetup(reopen);
+  else if (reopen && P.plan && /^tab:(home|practice|phrases|me)$/.test(reopen)) { tab = reopen.slice(4); render(); }
+  else if (P.plan) render(); else openSetup(picked || Object.keys(S.langs).some((id) => S.langs[id].plan) ? 'level' : 'language');
 
   if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   }
 
   // for tools/playtest.js
-  window.__tara = { get state() { return S; }, get progress() { return P; }, get session() { return L; }, savedFor, ITEMS, LESSONS, CHAPTERS, C, LANG };
+  window.__tara = { get state() { return S; }, get progress() { return P; }, get session() { return L; }, savedFor, ITEMS, LESSONS, CHAPTERS, C, LANG, missing: MISSING };
 })();

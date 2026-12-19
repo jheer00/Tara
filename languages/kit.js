@@ -40,6 +40,18 @@
   // Goal ids used by earlier versions of Tara, and what they became ('listening' was dropped).
   kit.OLD_FOCUS = { local: 'everyday' };
 
+  // ---------- learning from German ----------
+  // The courses are written in English. languages/de.js (the app's own words) and languages/<id>/de.js (a
+  // course's meanings, tips and conversations) give the German for each English text, keyed by the English.
+  // A value can be a list: the first entry is shown, the others are also accepted when you build the sentence.
+  // `language` holds German versions of the language settings that are functions (register.why, drillSub).
+  kit.de = {};
+  kit.deLanguage = {};
+  kit.addGerman = (texts, language) => {
+    Object.assign(kit.de, texts);
+    if (language) for (const k in language) kit.deLanguage[k] = Object.assign(kit.deLanguage[k] || {}, language[k]);
+  };
+
   // ---------- comparing text ----------
   // Ignores case, accents and punctuation; works for every alphabet. Used for checking answers and for item ids.
   kit.norm = (s) => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
