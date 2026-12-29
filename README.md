@@ -1,6 +1,6 @@
 # Tara! — Learn Tagalog, Serbian and Albanian
 
-A web app for learning everyday, spoken languages from English or German, with real voices, formal-vs-casual practice (Tagalog po & opo, Serbian ti & Vi, Albanian ti & ju) and short conversations with family and locals. It works offline and can be added to the iPhone Home Screen, where it opens full screen like a normal app.
+A web app for learning everyday, spoken languages from English or German, with real voices, formal-vs-casual practice (Tagalog po & opo, Serbian ti & Vi, Albanian ti & ju) and short conversations with family and locals. It works offline and can be added to the Home Screen on iPhone and Android, where it opens full screen like a normal app.
 
 | Language | Levels | Course |
 | --- | --- | --- |
@@ -165,5 +165,10 @@ Before publishing, run `node tools/check_course.mjs` for `tl`, `sr` and `sq`, an
 Progress is stored on the device (localStorage, key `tara-v3`): app settings (daily goal, sound, light/dark) are shared, and each language has its own XP, streak, lessons, word strength, review schedule and unfinished lesson. The daily goal counts XP from all languages. Progress from older versions (`tara-v2`) is copied over automatically on first start, and the old record is kept as a fallback.
 
 Safari and the Home Screen app keep **separate** progress, so install it first. Use **Me → Copy backup code** to move progress to another device; backup codes from older versions still work.
+
+## iPhone and Android
+
+- **Installing:** on Android the app shows an Install button (Chrome's own offer), or short steps if the browser gives none. On iPhone it shows the Safari steps, because Apple has no install button for web apps. Both disappear once the app is installed. On Android the installed app shares its progress with the browser that installed it.
+- **Back button:** on Android, back closes the top layer (sheet, lesson, chapter, tab) and leaves the app from the Learn tab. See "the phone's back button" in `app.js`; a new full-screen view needs a line in `depth()` and `stepBack()`. iPhone doesn't use this.
 
 On iPhone, audio can go silent after you leave the app and come back. The app handles this by starting fresh audio on the next tap, so it never needs to reload.

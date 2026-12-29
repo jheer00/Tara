@@ -5,6 +5,13 @@
   const find = (id) => Tara.languages.find((l) => l.id === id);
   const offered = (l) => l && l.status === 'available';
 
+  // Android's browser offers to install the app, often before app.js has loaded; app.js shows it as a button.
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    Tara.installOffer = e;
+    if (Tara.onInstallOffer) Tara.onInstallOffer();
+  });
+
   let rec = null;
   try { rec = JSON.parse(localStorage.getItem('tara-v3')); } catch (e) { /* no saved progress yet */ }
   const params = new URLSearchParams(location.search);

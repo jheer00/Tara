@@ -124,6 +124,7 @@ b { font-weight: 800; }
 .cont-go { width: 46px; height: 46px; border-radius: 50%; background: var(--g2); color: #fff; display: grid; place-items: center; flex: none; }
 .install { display: flex; gap: 10px; align-items: flex-start; font-size: 15px; line-height: 1.45; }
 .install > div { flex: 1; }
+.install .btn, .card > .sheet-p + .btn { margin-top: 12px; }
 
 .section-h { display: flex; align-items: baseline; justify-content: space-between; margin: 12px 4px -2px; }
 .section-h h3 { margin: 0; font-size: 20px; font-weight: 900; }
@@ -237,6 +238,7 @@ b { font-weight: 800; }
 .wk-bar i.hit { background: #EFC25E; }
 .wk span { font-size: 12px; font-weight: 800; color: var(--muted); }
 .steps { margin: 0; padding-left: 22px; line-height: 1.7; }
+.set-note { padding: 0 16px 12px; border-bottom: 1px solid var(--line); }
 .fine { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 8px 0 0; font-weight: 600; }
 .center { text-align: center; }
 .empty { text-align: center; padding: 30px 28px; }

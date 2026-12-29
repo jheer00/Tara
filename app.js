@@ -629,7 +629,7 @@
 
   // ---------- app state ----------
   let view = 'home', tab = 'home', chapterIdx = 0, lastView = 'home', showKnown = false;
-  let setupStep = 'language', draft = null;   // the language / level / focus screens
+  let setupStep = 'language', setupFrom = 0, draft = null;   // the language / level / focus screens; setupFrom: the step it was opened on
   let L = null, R = null;
   const phraseFilter = { q: '', all: false };
 
@@ -683,6 +683,13 @@
     render();
   }
 
+  // Lessons are kept to continue later; practice rounds are not, so ask first.
+  function quitLesson() {
+    if (L && L.lesson && (L.mode === 'lesson' || L.mode === 'replay')) {
+      saveSession(); L = null; view = lastView; render(); toast(t('Saved — you’ll pick up right here next time'));
+    } else confirmSheet(t('Stop practicing?'), t('This practice round won’t be saved.'), t('Stop'), 'confirm-quit', true);
+  }
+
   function finishSession() {
     const secs = Math.round((Date.now() - L.start) / 1000);
     const total = L.correct + L.mistakes;
@@ -711,6 +718,7 @@
     else if (view === 'chapter') renderChapter();
     else if (view === 'setup') renderSetup();
     else renderHome();
+    queueSync();
   }
   // Redraws the same screen without jumping back to the top (settings, filters, show/hide).
   function rerender() {
@@ -733,7 +741,93 @@
       `<button class="tab ${tab === k ? 'active' : ''}" data-act="tab" data-tab="${k}">${ICON[k]}<span>${label}</span></button>`).join('')}</nav>`;
   }
   const isStandalone = () => window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
-  const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isAndroid = () => /android/i.test(navigator.userAgent);
+  const isIOS = () => !isAndroid() && (/iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));   // iPads say they are Macs
+
+  // ---------- installing on the phone ----------
+  // Android's browser can offer a real install button (boot.js keeps its offer in T.installOffer); iPhone only has the Share menu.
+  let installed = false;
+  const canInstall = () => !isStandalone() && !installed;
+  const installBtn = () => `<button class="btn primary wide" data-act="install">${t('Install Tara!')}</button>`;
+  function installTip() {   // on the Learn tab, until it is closed
+    if (!canInstall() || S.installDismissed || !(isIOS() || isAndroid())) return '';
+    const how = isIOS() ? t('Tap {icon} <b>Share</b> → <b>Add to Home Screen</b>. It opens full screen, like a real app.', { icon: ICON.share })
+      : T.installOffer ? t('It opens full screen, like a real app.') + installBtn()
+      : t('Tap <b>⋮</b> → <b>Add to Home screen</b>. It opens full screen, like a real app.');
+    return `<div class="install card"><div><b>${t('Put Tara! on your Home Screen')}</b><br>${how}</div>
+      <button class="icon-btn" data-act="dismiss-install" aria-label="${t('Close')}">${ICON.x}</button></div>`;
+  }
+  function installCard() {   // in Me
+    if (!canInstall()) return '';
+    const steps = (list) => `<ol class="steps">${list.map((x) => `<li>${x}</li>`).join('')}</ol>`;
+    let title = t('Install on your phone'), body;
+    if (isIOS()) {
+      title = t('Install on iPhone');
+      body = steps([t('Open this page in <b>Safari</b>.'), t('Tap {icon} <b>Share</b>.', { icon: ICON.share }), t('Choose <b>Add to Home Screen</b>, then <b>Add</b>.')])
+        + `<p class="fine">${t('Safari and the Home Screen app keep separate progress, so install it before you build your streak.')}</p>`;
+    } else if (T.installOffer) body = `<p class="sheet-p">${t('It opens full screen, like a real app.')}</p>${installBtn()}`;
+    else if (isAndroid()) body = steps([t('Open this page in <b>Chrome</b>.'), t('Tap <b>⋮</b> at the top right.'), t('Choose <b>Add to Home screen</b> or <b>Install app</b>.')]);
+    else body = `<p class="fine">${t('Open this page on your phone to install it there.')}</p>`;
+    return `<div class="card"><div class="card-h">${title}</div>${body}</div>`;
+  }
+  // The browser's offer can arrive or end at any time.
+  const installChanged = () => { if (view === 'home' && (tab === 'home' || tab === 'me')) rerender(); };
+  T.onInstallOffer = installChanged;
+  window.addEventListener('appinstalled', () => { installed = true; T.installOffer = null; installChanged(); toast(t('Installed ✨ Open Tara! from your Home Screen')); });
+  async function doInstall() {
+    const offer = T.installOffer;
+    if (!offer) return;
+    T.installOffer = null;   // an offer works only once
+    try { await offer.prompt(); await offer.userChoice; } catch (e) { /* closed */ }
+    installChanged();
+  }
+
+  // ---------- the phone's back button (Android) ----------
+  // Each open layer (tab, chapter, lesson, sheet) gets one browser history entry, so "back" closes the top one,
+  // and on the Learn tab it leaves the app. iPhone keeps the app's own buttons only.
+  const useBack = !isIOS();
+  let sheetOpen = false;
+  let level = (useBack && history.state && history.state.tara) || 0;   // entries we have added
+  let moving = false, syncQueued = false, leaving = null;
+  function depth() {
+    let n = tab === 'home' ? 0 : 1;
+    if (view === 'chapter') n += 1;
+    else if (view === 'lesson' || view === 'result') n += lastView === 'chapter' ? 2 : 1;
+    else if (view === 'setup') n += SETUP_STEPS.indexOf(setupStep) - setupFrom + (P.plan ? 1 : 0);
+    return n + (sheetOpen ? 1 : 0);
+  }
+  function queueSync() {
+    if (!useBack || syncQueued) return;
+    syncQueued = true;
+    queueMicrotask(() => { syncQueued = false; syncBack(); });
+  }
+  function syncBack() {
+    if (moving || leaving) return;
+    const want = depth();
+    while (level < want) history.pushState({ tara: ++level }, '');
+    if (level > want) { moving = true; history.go(want - level); }
+  }
+  function stepBack() {   // closes the top layer
+    if (sheetOpen) closeSheet();
+    else if (view === 'lesson') quitLesson();   // may ask first
+    else if (view === 'result') { view = lastView; R = null; render(); }
+    else if (view === 'chapter') { view = 'home'; render(); }
+    else if (view === 'setup' && SETUP_STEPS.indexOf(setupStep) > setupFrom) { setupStep = SETUP_STEPS[SETUP_STEPS.indexOf(setupStep) - 1]; render(); }
+    else if (view === 'setup' && P.plan) { view = 'home'; render(); }
+    else if (tab !== 'home') { tab = 'home'; view = 'home'; render(); }
+  }
+  if (useBack) window.addEventListener('popstate', (e) => {
+    level = (e.state && e.state.tara) || 0;
+    if (leaving) { const url = leaving; leaving = null; location.href = url; return; }
+    if (moving) moving = false;   // our own tidying up, not the person going back
+    else if (level < depth()) stepBack();
+    queueSync();
+  });
+  // Reloads the app (new language), without leaving old entries behind for "back" to run into.
+  function reloadTo(url) {
+    if (!level) { location.href = url; return; }
+    leaving = url; history.go(-level);
+  }
 
   function renderHome() {
     let body;
@@ -779,9 +873,7 @@
       cont = `<button class="continue" style="--g1:#E9E4FA;--g2:#7F6DCB" data-act="practice">
         <div class="cont-emoji">🏆</div><div class="cont-txt"><div class="kicker">${t('Course complete!')}</div><div class="cont-title">${t('Keep it fresh')}</div><div class="cont-sub">${t('Smart review of your words')}</div></div><div class="cont-go">${ICON.play}</div></button>`;
     }
-    const install = (!isStandalone() && !S.installDismissed && isIOS()) ? `<div class="install card">
-      <div><b>${t('Put Tara! on your Home Screen')}</b><br>${t('Tap {icon} <b>Share</b> → <b>Add to Home Screen</b>. It opens full screen, like a real app.', { icon: ICON.share })}</div>
-      <button class="icon-btn" data-act="dismiss-install" aria-label="${t('Close')}">${ICON.x}</button></div>` : '';
+    const install = installTip();
 
     const { known, todo } = plan();
     const focusIcons = FOCUSES.filter((f) => hasFocus(f.id)).map((f) => f.emoji).join('') || '🎯';
@@ -959,14 +1051,15 @@
         <div class="card">
           <div class="card-h">${t('Appearance')}</div>
           <div class="seg">${[['auto', t('Auto')], ['light', '☀️ ' + t('Light')], ['dark', '🌙 ' + t('Dark')]].map(([k, label]) => `<button class="${(S.settings.theme || 'auto') === k ? 'on' : ''}" data-act="theme" data-t="${k}">${label}</button>`).join('')}</div>
-          ${(S.settings.theme || 'auto') === 'auto' ? `<p class="fine">${t('Auto follows your iPhone’s light or dark setting.')}</p>` : ''}
+          ${(S.settings.theme || 'auto') === 'auto' ? `<p class="fine">${t('Auto follows your phone’s light or dark setting.')}</p>` : ''}
         </div>
         <div class="card list">
           <label class="set-row"><span>🔊 ${t('Play voice automatically')}</span><input type="checkbox" class="switch" data-set="autoplay" ${S.settings.autoplay ? 'checked' : ''}></label>
           <label class="set-row"><span>🎵 ${t('Sound effects')}</span><input type="checkbox" class="switch" data-set="sound" ${S.settings.sound ? 'checked' : ''}></label>
+          ${isIOS() || isAndroid() ? `<p class="fine set-note">${isIOS() ? t('No sound? Check that your iPhone isn’t on silent.') : t('No sound? Turn up the media volume.')}</p>` : ''}
           ${audioFiles ? `<button class="set-row" data-act="save-audio"><span>📥 ${P.audioSaved ? t('Voice saved for offline ✓') : t('Save voice for offline use')}</span><small>${t('{n} clips', { n: audioFiles })}</small></button>` : ''}
         </div>
-        ${!isStandalone() ? `<div class="card"><div class="card-h">${t('Install on iPhone')}</div><ol class="steps"><li>${t('Open this page in <b>Safari</b>.')}</li><li>${t('Tap {icon} <b>Share</b>.', { icon: ICON.share })}</li><li>${t('Choose <b>Add to Home Screen</b>, then <b>Add</b>.')}</li></ol><p class="fine">${t('Safari and the Home Screen app keep separate progress, so install it before you build your streak. No sound? Check that your iPhone isn\'t on silent.')}</p></div>` : ''}
+        ${installCard()}
         <div class="card list">
           <button class="set-row" data-act="backup"><span>${t('Copy backup code')}</span><span class="chev">›</span></button>
           <button class="set-row" data-act="restore"><span>${t('Restore from backup')}</span><span class="chev">›</span></button>
@@ -981,6 +1074,7 @@
   const SETUP_STEPS = ['language', 'level', 'focus'];
   function openSetup(step) {
     setupStep = step;
+    setupFrom = P.plan ? SETUP_STEPS.indexOf(step) : 0;
     draft = { level: myPlan().level, focus: myPlan().focus.slice() };
     view = 'setup'; closeSheet(); render();
   }
@@ -1460,6 +1554,7 @@
     el.addEventListener('click', (e) => { if (e.target === el) closeSheet(); });
     document.body.appendChild(el);
     requestAnimationFrame(() => el.classList.add('open'));
+    sheetOpen = true; queueSync();
   }
   function toast(msg) {
     document.querySelectorAll('.toast').forEach((t) => t.remove());
@@ -1470,6 +1565,7 @@
     setTimeout(() => t.remove(), 2600);
   }
   function closeSheet() {
+    sheetOpen = false; queueSync();
     document.querySelectorAll('.sheet-backdrop').forEach((el) => { el.classList.remove('open'); setTimeout(() => el.remove(), 240); });
   }
   function lessonSheet(l) {
@@ -1578,9 +1674,7 @@
       case 'play': e.stopPropagation(); play(el.dataset.text, el.dataset.voice || 'f', el.dataset.slow === '1'); break;
       case 'reveal': el.querySelector('small')?.classList.toggle('blur'); break;
       case 'quit':
-        if (L && L.lesson && (L.mode === 'lesson' || L.mode === 'replay')) {
-          saveSession(); L = null; view = lastView; render(); toast(t('Saved — you’ll pick up right here next time'));
-        } else confirmSheet(t('Stop practicing?'), t('This practice round won’t be saved.'), t('Stop'), 'confirm-quit', true);
+        quitLesson();
         break;
       case 'confirm-quit': closeSheet(); L = null; view = lastView; render(); break;
       case 'opt': {
@@ -1608,6 +1702,7 @@
       case 'check': check(); break;
       case 'next': next(); break;
       case 'home': view = lastView; R = null; render(); break;
+      case 'install': doInstall(); break;
       case 'dismiss-install': S.installDismissed = true; save(); rerender(); break;
       case 'pfilter': phraseFilter.all = el.dataset.all === '1'; rerender(); break;
       case 'word': wordSheet(ITEMS[el.dataset.id]); break;
@@ -1622,17 +1717,17 @@
         if (el.dataset.ui === T.ui) break;
         S.settings.ui = el.dataset.ui; save();
         try { sessionStorage.setItem('tara-setup', view === 'setup' ? setupStep : 'tab:' + tab); } catch (e) { /* blocked */ }
-        location.href = location.pathname + (new URLSearchParams(location.search).get('lang') ? `?lang=${LANG.id}` : '');
+        reloadTo(location.pathname + (new URLSearchParams(location.search).get('lang') ? `?lang=${LANG.id}` : ''));
         break;
       case 'theme': S.settings.theme = el.dataset.t; save(); applyTheme(); rerender(); break;
       case 'languages': openSetup('language'); break;
       case 'edit-plan': openSetup('level'); break;
       case 'toggle-known': showKnown = !showKnown; rerender(); break;
-      case 'setup-back': setupStep = SETUP_STEPS[Math.max(0, SETUP_STEPS.indexOf(setupStep) - 1)]; render(); break;
+      case 'setup-back': setupStep = SETUP_STEPS[Math.max(0, SETUP_STEPS.indexOf(setupStep) - 1)]; setupFrom = Math.min(setupFrom, SETUP_STEPS.indexOf(setupStep)); render(); break;
       case 'setup-close': if (P.plan) { view = 'home'; render(); } break;
       case 'pick-lang':
         if (el.dataset.id === LANG.id) { setupStep = 'level'; render(); }
-        else { S.active = el.dataset.id; save(); try { sessionStorage.setItem('tara-picked', '1'); } catch (e) { /* blocked */ } location.href = location.pathname; }
+        else { S.active = el.dataset.id; save(); try { sessionStorage.setItem('tara-picked', '1'); } catch (e) { /* blocked */ } reloadTo(location.pathname); }
         break;
       case 'pick-level':
         draft.level = +el.dataset.n; sfx.tap();

@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Tara!</title>
-  <meta name="description" content="Short, fun language lessons from English: Tagalog, Serbian and Albanian.">
+  <meta name="description" content="Short, fun language lessons from English or German: Tagalog, Serbian and Albanian.">
 
-  <!-- Home Screen app (iPhone) -->
+  <!-- Home Screen app (iPhone and Android) -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Tara!">
@@ -19,7 +19,7 @@
 
   <link rel="stylesheet" href="styles.css">
   <script>
-    // Light or dark, decided before the page draws (Me → Appearance; Auto follows the iPhone).
+    // Light or dark, decided before the page draws (Me → Appearance; Auto follows the phone).
     (function () {
       var t = 'auto';
       try { t = JSON.parse(localStorage.getItem('tara-v3')).settings.theme || 'auto'; } catch (e) { /* not set yet */ }
